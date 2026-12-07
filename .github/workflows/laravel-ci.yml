@@ -44,7 +44,7 @@ jobs:
           tools: composer:v2
 
       - name: Cache Composer
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.composer/cache/files
           key: composer-${{ hashFiles('laravel/composer.lock') }}
@@ -105,7 +105,7 @@ jobs:
           extensions: mbstring, intl, gd, zip, pdo_mysql, bcmath
           coverage: none
           tools: composer:v2
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.composer/cache/files
           key: composer-${{ hashFiles('laravel/composer.lock') }}
