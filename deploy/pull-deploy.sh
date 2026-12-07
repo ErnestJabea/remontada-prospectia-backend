@@ -29,7 +29,18 @@
 #    HEALTHCHECK_URL=https://remontada-api-test.ippc-cm.com/api/v1/health
 #    PHP_BIN=/opt/cpanel/ea-php83/root/usr/bin/php   # laravel uniquement
 #    KEEP=5                                          # versions conservées
-#  Options : --force (redéploie même version), --rollback (revient à la précédente)
+#    GO_LIVE=no                                      # préparation (voir plus bas) ; yes = en ligne
+#
+#  GO_LIVE=no (préparation, avant la bascule) : la version est installée et
+#  vérifiée sur le serveur seulement (Laravel : php artisan remontada:check ;
+#  statique : index.html et ses fichiers présents). Aucune vérification par
+#  l'adresse publique, et un dossier existant de public_html est conservé tel
+#  quel : le site actuel continue de fonctionner.
+#  GO_LIVE=yes (par défaut) : vérification par l'adresse publique et retour
+#  automatique à la version précédente en cas d'échec.
+#
+#  Options : --force (redéploie même version), --rollback (revient à la précédente),
+#            --check (vérifie la version active, y compris par l'adresse publique)
 # =============================================================================
 set -Eeuo pipefail
 
@@ -50,6 +61,7 @@ source "$CONF"
 : "${KIND:?}" "${REPO_URL:?}" "${BRANCH:?}" "${SOURCE_DIR:?}" "${BASE_DIR:?}" "${HEALTHCHECK_URL:?}"
 KEEP="${KEEP:-5}"
 PHP_BIN="${PHP_BIN:-php}"
+GO_LIVE="${GO_LIVE:-yes}"
 if [ "$KIND" = laravel ]; then WEB_SUBDIR=public; else WEB_SUBDIR=site; fi
 # Le code ne doit jamais être installé dans le dossier web (public_html).
 if [ -n "${PUBLIC_LINK:-}" ]; then
@@ -71,7 +83,19 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 trap 'rm -rf "$LOCK"; rm -f "$PULL_DEPLOY_COPY"' EXIT
 
+# Vérification sur le serveur seulement, sans passer par l'adresse publique.
+local_check() { # $1 = dossier de la version
+  if [ "$KIND" = laravel ]; then
+    ( cd "$1" && "$PHP_BIN" artisan remontada:check ) >> "$LOG" 2>&1
+  else
+    local asset
+    asset="$(grep -oE '/assets/[^"]+\.js' "$1/site/index.html" | head -1 || true)"
+    [ -n "$asset" ] && [ -s "$1/site$asset" ]
+  fi
+}
+
 health() {
+  [ "$GO_LIVE" = yes ] || { local_check "$BASE_DIR/current"; return; }
   local _attempt
   for _attempt in 1 2 3 4 5 6; do
     if [ "$KIND" = laravel ]; then
@@ -97,6 +121,8 @@ ensure_public_link() {
   local target="$BASE_DIR/current/$WEB_SUBDIR"
   if [ -L "$PUBLIC_LINK" ]; then
     [ "$(readlink "$PUBLIC_LINK")" = "$target" ] && return 0
+  elif [ -d "$PUBLIC_LINK" ] && [ "$GO_LIVE" != yes ] && [ -n "$(ls -A "$PUBLIC_LINK")" ]; then
+    return 0   # préparation : le site actuel reste en place jusqu'à la bascule
   elif [ -d "$PUBLIC_LINK" ]; then
     # cPanel crée un dossier vide à la création du sous-domaine : on le remplace.
     # Un dossier non vide n'est jamais supprimé.
@@ -109,6 +135,14 @@ ensure_public_link() {
   log "Lien public : $PUBLIC_LINK -> $target"
 }
 ensure_public_link
+
+if [ "$ACTION" = "--check" ]; then
+  [ -e "$BASE_DIR/current" ] || fail "aucune version installée"
+  local_check "$BASE_DIR/current" || fail "vérification sur le serveur (détail dans $LOG)"
+  GO_LIVE=yes
+  health || fail "$HEALTHCHECK_URL ne sert pas la version active"
+  log "Vérification OK : version $(cat "$BASE_DIR/.deployed" 2>/dev/null || true) servie par $HEALTHCHECK_URL"; exit 0
+fi
 
 if [ "$ACTION" = "--rollback" ]; then
   prev="$(cat "$BASE_DIR/.previous" 2>/dev/null || true)"
@@ -127,7 +161,8 @@ CURRENT="$(cat "$BASE_DIR/.deployed" 2>/dev/null || true)"
 [ "$NEW" = "$CURRENT" ] && [ "$ACTION" != "--force" ] && exit 0
 
 REL="$BASE_DIR/releases/$NEW"
-log "Nouvelle version $NEW ($(git -C "$SOURCE_DIR" log -1 --format=%s FETCH_HEAD))"
+MODE_LABEL=""; [ "$GO_LIVE" = yes ] || MODE_LABEL=" — mode préparation"
+log "Nouvelle version $NEW ($(git -C "$SOURCE_DIR" log -1 --format=%s FETCH_HEAD))$MODE_LABEL"
 rm -rf "$REL" && mkdir -p "$REL"
 git -C "$SOURCE_DIR" archive FETCH_HEAD | tar -x -C "$REL" || fail "extraction de la version"
 
@@ -141,6 +176,8 @@ if [ "$KIND" = laravel ]; then
   # Valide le .env et la configuration AVANT toute bascule.
   ( cd "$REL" && "$PHP_BIN" artisan config:cache >/dev/null && "$PHP_BIN" artisan about --only=environment >/dev/null ) \
     || { rm -rf "$REL"; fail "configuration Laravel invalide, version non activée"; }
+  # PHP, .env, base (schéma), droits et réponse de l'API : bloquant avant toute bascule.
+  local_check "$REL" || { rm -rf "$REL"; fail "php artisan remontada:check a échoué (détail dans $LOG), version non activée"; }
 else
   [ -f "$REL/site/index.html" ] || { rm -rf "$REL"; fail "version sans site/index.html"; }
 fi
@@ -151,7 +188,7 @@ switch_to "$REL"
 if health; then
   [ -n "$PREV" ] && echo "$PREV" > "$BASE_DIR/.previous"
   echo "$NEW" > "$BASE_DIR/.deployed"
-  log "En ligne : $NEW"
+  if [ "$GO_LIVE" = yes ]; then log "En ligne : $NEW"; else log "Prête (préparation, vérifiée sur le serveur) : $NEW"; fi
 else
   if [ -n "$PREV" ] && [ -d "$PREV" ]; then switch_to "$PREV"; log "Retour automatique à $(basename "$PREV")"; fi
   echo "$NEW" > "$BASE_DIR/.failed"

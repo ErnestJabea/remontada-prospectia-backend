@@ -66,12 +66,12 @@ Aucun secret applicatif (JWT, base, SMTP, VAPID) n'est stocké dans GitHub : ils
 
 | Rôle | URL | Hébergement |
 |---|---|---|
-| Backoffice | `https://bo-remontada.ippc-cm.com` | cPanel |
-| PWA terrain | `https://pwa.ippc-cm.com` | cPanel |
+| Backoffice | `https://remontada-prospectia-backoffice.ippc-cm.com` | cPanel |
+| PWA terrain | `https://remontada-prospectia.ippc-cm.com` | cPanel |
 | API | `https://remontada-api-test.ippc-cm.com` | **à recréer sur cPanel** (pointait vers l'ancien VPS) |
 
 Garder ce nom d'hôte pour l'API : les builds de production des deux frontends (`VITE_API_URL`) et les QR codes des ordres de mission déjà imprimés y renvoient.
-Dans le `.env` : `FRONTEND_ORIGINS=https://bo-remontada.ippc-cm.com,https://pwa.ippc-cm.com`, `BACKOFFICE_PUBLIC_URL=https://bo-remontada.ippc-cm.com`, `MISSION_VERIFICATION_PUBLIC_URL=https://remontada-api-test.ippc-cm.com`.
+Dans le `.env` : `FRONTEND_ORIGINS=https://remontada-prospectia-backoffice.ippc-cm.com,https://remontada-prospectia.ippc-cm.com`, `BACKOFFICE_PUBLIC_URL=https://remontada-prospectia-backoffice.ippc-cm.com`, `MISSION_VERIFICATION_PUBLIC_URL=https://remontada-api-test.ippc-cm.com`.
 Les certificats SSL doivent présenter la **chaîne complète** (certificat + intermédiaires) : cPanel → SSL/TLS Status → AutoSSL, ou installer le « CA bundle » avec le certificat. Une chaîne incomplète bloque les appels de la PWA sur certains mobiles.
 
 ## 4. Bascule depuis Node.js sans perte de données
