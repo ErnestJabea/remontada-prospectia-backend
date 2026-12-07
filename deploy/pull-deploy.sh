@@ -10,14 +10,22 @@
 #  lecture seule (deploy key) sur le dépôt.
 #
 #  Usage (cron, toutes les 5 minutes) :
-#    */5 * * * * bash $HOME/deploy-src/<app>/deploy/pull-deploy.sh $HOME/.remontada-deploy/<app>.conf
+#    */5 * * * * bash $HOME/remontada/src/<app>/deploy/pull-deploy.sh $HOME/remontada/conf/<app>.conf
+#
+#  Arborescence : tout le code vit HORS de public_html ; public_html ne contient
+#  que des liens symboliques vers le dossier web de la version active :
+#    ~/remontada/<app>/releases/<commit>/     versions installées
+#    ~/remontada/<app>/current -> releases/<commit>
+#    ~/public_html/<app> -> ~/remontada/<app>/current/public   (laravel)
+#    ~/public_html/<app> -> ~/remontada/<app>/current/site     (static)
 #
 #  Fichier de configuration (variables bash) :
 #    KIND=laravel | static
 #    REPO_URL=git@github-remontada-api:ErnestJabea/remontada-prospectia-backend.git
 #    BRANCH=release/production
-#    SOURCE_DIR=$HOME/deploy-src/remontada-api      # clone léger de la branche
-#    BASE_DIR=$HOME/remontada-api                    # releases/, shared/, current
+#    SOURCE_DIR=$HOME/remontada/src/api              # clone léger de la branche
+#    BASE_DIR=$HOME/remontada/api                    # releases/, shared/, current
+#    PUBLIC_LINK=$HOME/public_html/remontada-api     # lien créé/vérifié par le script
 #    HEALTHCHECK_URL=https://remontada-api-test.ippc-cm.com/api/v1/health
 #    PHP_BIN=/opt/cpanel/ea-php83/root/usr/bin/php   # laravel uniquement
 #    KEEP=5                                          # versions conservées
@@ -42,6 +50,13 @@ source "$CONF"
 : "${KIND:?}" "${REPO_URL:?}" "${BRANCH:?}" "${SOURCE_DIR:?}" "${BASE_DIR:?}" "${HEALTHCHECK_URL:?}"
 KEEP="${KEEP:-5}"
 PHP_BIN="${PHP_BIN:-php}"
+if [ "$KIND" = laravel ]; then WEB_SUBDIR=public; else WEB_SUBDIR=site; fi
+# Le code ne doit jamais être installé dans le dossier web (public_html).
+if [ -n "${PUBLIC_LINK:-}" ]; then
+  case "$BASE_DIR/" in "$(dirname "$PUBLIC_LINK")/"*)
+    echo "ÉCHEC : le code ($BASE_DIR) doit rester hors de $(dirname "$PUBLIC_LINK")" >&2; exit 1 ;;
+  esac
+fi
 LOG="$BASE_DIR/deploy.log"
 mkdir -p "$BASE_DIR/releases"
 
@@ -74,6 +89,26 @@ health() {
 }
 
 switch_to() { ln -sfn "$1" "$BASE_DIR/current.tmp" && mv -Tf "$BASE_DIR/current.tmp" "$BASE_DIR/current"; }
+
+# public_html ne contient que le lien vers <BASE_DIR>/current/<dossier web>.
+# Ce lien ne change jamais : c'est « current » qui bascule d'une version à l'autre.
+ensure_public_link() {
+  [ -n "${PUBLIC_LINK:-}" ] || return 0
+  local target="$BASE_DIR/current/$WEB_SUBDIR"
+  if [ -L "$PUBLIC_LINK" ]; then
+    [ "$(readlink "$PUBLIC_LINK")" = "$target" ] && return 0
+  elif [ -d "$PUBLIC_LINK" ]; then
+    # cPanel crée un dossier vide à la création du sous-domaine : on le remplace.
+    # Un dossier non vide n'est jamais supprimé.
+    rmdir "$PUBLIC_LINK" 2>/dev/null || fail "$PUBLIC_LINK est un vrai dossier non vide : déplacer son contenu hors de public_html, puis relancer"
+  elif [ -e "$PUBLIC_LINK" ]; then
+    fail "$PUBLIC_LINK existe et n'est pas un dossier"
+  fi
+  mkdir -p "$(dirname "$PUBLIC_LINK")"
+  ln -sfn "$target" "$PUBLIC_LINK.tmp" && mv -Tf "$PUBLIC_LINK.tmp" "$PUBLIC_LINK"
+  log "Lien public : $PUBLIC_LINK -> $target"
+}
+ensure_public_link
 
 if [ "$ACTION" = "--rollback" ]; then
   prev="$(cat "$BASE_DIR/.previous" 2>/dev/null || true)"
