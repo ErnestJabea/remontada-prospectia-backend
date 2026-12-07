@@ -20,7 +20,7 @@ publish() { # $1 = nom de l'asset, $2 = contenu index (vide = page cassée)
 }
 
 BASE="$HOME/remontada/app"; WEBROOT="$HOME/public_html"; PORT=18765
-conf() { # $1 = fichier, $2 = lien public, $3 = BASE_DIR
+conf() { # $1 = fichier, $2 = lien public, $3 = BASE_DIR, $4 = chemin web (app), $5 = GO_LIVE (yes)
   {
     echo "KIND=static"
     echo "REPO_URL=$ORIGIN"
@@ -28,8 +28,9 @@ conf() { # $1 = fichier, $2 = lien public, $3 = BASE_DIR
     echo "SOURCE_DIR=$HOME/remontada/src/app"
     echo "BASE_DIR=$3"
     echo "PUBLIC_LINK=$2"
-    echo "HEALTHCHECK_URL=http://127.0.0.1:$PORT/app"
+    echo "HEALTHCHECK_URL=http://127.0.0.1:$PORT/${4:-app}"
     echo "KEEP=2"
+    echo "GO_LIVE=${5:-yes}"
   } > "$1"
 }
 conf "$W/app.conf" "$WEBROOT/app" "$BASE"
@@ -74,3 +75,23 @@ if CONF="$W/autre.conf" run >/dev/null 2>&1; then ko "7 : dossier non vide rempl
 conf "$W/dedans.conf" "$WEBROOT/dedans" "$WEBROOT/code"
 if CONF="$W/dedans.conf" run >/dev/null 2>&1; then ko "8 : code accepté dans public_html"; fi
 { [ ! -e "$WEBROOT/dedans" ] && [ ! -e "$WEBROOT/code" ]; } && ok "8 : installation du code dans public_html refusée" || ko "8 : public_html modifié"
+
+# 9. Préparation (GO_LIVE=no) : le site actuel de public_html reste servi,
+#    la nouvelle version est installée et vérifiée sur le serveur seulement.
+mkdir -p "$WEBROOT/bo/assets" && echo '<html><script src="/assets/ancien.js"></script></html>' > "$WEBROOT/bo/index.html"
+echo "console.log('ancien')" > "$WEBROOT/bo/assets/ancien.js"
+conf "$W/bo.conf" "$WEBROOT/bo" "$HOME/remontada/bo" bo no
+BO="http://127.0.0.1:$PORT/bo/"
+CONF="$W/bo.conf" run >/dev/null || ko "9 : préparation refusée"
+{ [ -d "$WEBROOT/bo" ] && [ ! -L "$WEBROOT/bo" ] && curl -fsS "$BO" | grep -q ancien.js && [ -s "$HOME/remontada/bo/.deployed" ]; }   && ok "9 : préparation : nouvelle version installée, site actuel toujours servi" || ko "9 : préparation incorrecte"
+
+# 10. Bascule : l'ancien site part dans legacy/, GO_LIVE=yes, le lien remplace le dossier
+mkdir -p "$HOME/remontada/legacy" && mv "$WEBROOT/bo" "$HOME/remontada/legacy/bo"
+conf "$W/bo.conf" "$WEBROOT/bo" "$HOME/remontada/bo" bo yes
+CONF="$W/bo.conf" run >/dev/null || ko "10 : bascule refusée"
+CONF="$W/bo.conf" run --check >/dev/null || ko "10 : --check en échec après bascule"
+{ [ -L "$WEBROOT/bo" ] && curl -fsS "$BO" | grep -q v4.js; } && ok "10 : bascule : public_html/bo -> nouvelle version, --check OK" || ko "10 : bascule incorrecte"
+
+# 11. Retour à l'ancien site en deux commandes
+rm "$WEBROOT/bo" && mv "$HOME/remontada/legacy/bo" "$WEBROOT/bo"
+curl -fsS "$BO" | grep -q ancien.js && ok "11 : retour à l'ancien site" || ko "11 : retour impossible"

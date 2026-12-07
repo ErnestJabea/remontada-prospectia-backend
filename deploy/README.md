@@ -12,60 +12,67 @@ Ce guide est identique dans les trois dépôts (API, backoffice, PWA).
  Serveur cPanel  ◄── cron toutes les 5 min : deploy/pull-deploy.sh
    1. lit la branche avec une clé en LECTURE SEULE (deploy key)
    2. installe la version dans releases/<commit>, hors de public_html
-   3. bascule le lien « current » d'un coup
-   4. vérifie que le site répond — sinon revient à la version précédente
+   3. la vérifie sur le serveur (PHP, .env, base, droits, réponse de l'API)
+   4. bascule le lien « current » d'un coup
+   5. vérifie que le site répond — sinon revient à la version précédente
 ```
 
 GitHub n'a **aucun accès** au serveur et ne stocke **aucun secret** cPanel. Les secrets de l'application (base de données, JWT, SMTP) restent dans le `.env` du serveur.
 
-## Arborescence sur le serveur
-
-Tout le code vit **hors** de `public_html`. `public_html` ne contient **que des liens symboliques**, créés et vérifiés par le script :
-
-```
-~/remontada/
-├── conf/            api.conf  bo.conf  pwa.conf     configuration du déploiement
-├── src/             api/  bo/  pwa/                 copies légères des branches release
-├── data/uploads/                                    fichiers envoyés (hors versions)
-├── api/
-│   ├── releases/<commit>/                           versions installées (5 gardées)
-│   ├── shared/      .env  storage/                  communs à toutes les versions
-│   └── current -> releases/<commit>                 version active
-├── bo/   releases/  current -> releases/<commit>
-└── pwa/  releases/  current -> releases/<commit>
-
-~/public_html/
-├── remontada-api -> ~/remontada/api/current/public  (lien)
-├── remontada-bo  -> ~/remontada/bo/current/site     (lien)
-└── remontada-pwa -> ~/remontada/pwa/current/site    (lien)
-```
+## Sous-domaines (inchangés)
 
 | Application | Dépôt | Sous-domaine | Racine web (cPanel → *Domains*) |
 |---|---|---|---|
-| API | `remontada-prospectia-backend` | `remontada-api-test.ippc-cm.com` | `public_html/remontada-api` |
-| Backoffice | `remontada-backoffice` | `bo-remontada.ippc-cm.com` | `public_html/remontada-bo` |
-| PWA | `remontada-pwa` | `pwa.ippc-cm.com` | `public_html/remontada-pwa` |
+| API | `remontada-prospectia-backend` | `remontada-api-test.ippc-cm.com` | `public_html/remontada-api` (lien) |
+| Backoffice | `remontada-backoffice` | `remontada-prospectia-backoffice.ippc-cm.com` | **inchangée** : son dossier actuel dans `public_html` |
+| PWA terrain | `remontada-pwa` | `remontada-prospectia.ippc-cm.com` | **inchangée** : son dossier actuel dans `public_html` |
 
-Les liens de `public_html` ne changent jamais : c'est `current` qui bascule d'une version à l'autre. Pour l'API, seul `public/` (avec `index.php`) est exposé ; `.env`, `vendor/` et `storage/` restent inaccessibles depuis le web.
+Relever le nom exact des deux dossiers actuels dans cPanel → *Domains*, colonne *Document Root* : ils sont notés `<dossier-bo>` et `<dossier-pwa>` ci-dessous. L'API, autrefois sur un VPS, est recréée sur cPanel sous le **même nom**.
 
-Garde-fous du script :
-- si cPanel a créé un dossier **vide** à la création du sous-domaine, il est remplacé par le lien ;
-- un dossier **non vide** n'est jamais supprimé : le script s'arrête et demande de déplacer son contenu ;
-- un `BASE_DIR` placé dans `public_html` est refusé.
+## Arborescence sur le serveur
 
-Apache suit ces liens avec l'option `SymLinksIfOwnerMatch` (active par défaut sur cPanel) parce que le lien et sa cible appartiennent au même utilisateur. Ne pas créer les liens en root.
+Tout le code vit **hors** de `public_html`, qui ne contient **que des liens symboliques** (créés et vérifiés par le script) :
+
+```
+~/remontada/
+├── conf/      api.conf  bo.conf  pwa.conf
+├── src/       copies légères des branches release
+├── data/uploads/                                   pièces jointes (hors versions)
+├── legacy/    anciens sites, gardés pour revenir en arrière
+├── api/   releases/<commit>/  shared/(.env, storage/)  current -> releases/<commit>
+├── bo/    releases/  current
+└── pwa/   releases/  current
+
+~/public_html/
+├── remontada-api  -> ~/remontada/api/current/public
+├── <dossier-bo>   -> ~/remontada/bo/current/site      (après la bascule)
+└── <dossier-pwa>  -> ~/remontada/pwa/current/site     (après la bascule)
+```
+
+Les liens de `public_html` ne changent jamais : c'est `current` qui passe d'une version à l'autre. Pour l'API, seul `public/` est exposé ; `.env`, `vendor/` et `storage/` restent inaccessibles depuis le web. Apache suit ces liens (`SymLinksIfOwnerMatch`, actif par défaut sur cPanel) car lien et cible appartiennent au même utilisateur.
+
+Garde-fous du script : un dossier **vide** (créé par cPanel avec le sous-domaine) est remplacé par le lien ; un dossier **non vide** n'est jamais supprimé ; un code placé dans `public_html` est refusé.
+
+## Deux modes : préparation, puis mise en ligne
+
+| `GO_LIVE` | Ce que fait le script | Sites actuels |
+|---|---|---|
+| `no` (préparation) | installe chaque nouvelle version et la vérifie **sur le serveur seulement** : `php artisan remontada:check` pour l'API, présence de `index.html` et de ses fichiers pour les frontends | **intacts** : le dossier actuel de `public_html` est conservé |
+| `yes` (en ligne) | crée le lien dans `public_html`, vérifie par l'adresse publique, revient seul à la version précédente si elle ne répond pas | remplacés par le lien |
+
+`php artisan remontada:check` contrôle : version et extensions PHP, `APP_KEY`, secrets JWT, origines autorisées, `APP_DEBUG`/cookies en production, configuration e-mail, droits d'écriture (`storage`, pièces jointes), connexion à la base, **compatibilité du schéma** (chaque table et colonne attendue par le code) et réponse de l'API à travers toute la pile Laravel. Une seule ligne « ÉCHEC » bloque la version.
 
 ## 1. GitHub (une fois par dépôt)
 
 1. *Settings → Environments* : créer `production` et cocher **Required reviewers** (toi). `staging` est créé automatiquement.
-2. Backoffice et PWA uniquement — *Environments → staging / production → Variables* : `VITE_API_URL` = `https://remontada-api-test.ippc-cm.com/api/v1` (déjà fait pour `staging`).
+2. Backoffice et PWA — *Environments → production → Variables* : `VITE_API_URL` = `https://remontada-api-test.ippc-cm.com/api/v1` (déjà fait pour `staging`).
 3. *Settings → Deploy keys → Add deploy key* : coller la clé publique générée à l'étape 2.2, **sans** cocher « Allow write access ».
 
 ## 2. Serveur cPanel (une fois, en SSH)
 
-**2.1 Version de PHP** — *MultiPHP Manager* : PHP 8.3 pour le sous-domaine de l'API (extensions `pdo_mysql`, `mbstring`, `intl`, `gd`, `zip`, `bcmath`, `fileinfo`). Vérifier le chemin : `ls /opt/cpanel/ea-php83/root/usr/bin/php`.
+**2.1 PHP** — *MultiPHP Manager* : PHP 8.3 pour `remontada-api-test.ippc-cm.com` (extensions `pdo_mysql`, `mbstring`, `intl`, `gd`, `zip`, `bcmath`, `fileinfo`). Chemin : `ls /opt/cpanel/ea-php83/root/usr/bin/php`.
 
-**2.2 Une clé de lecture par dépôt** (GitHub n'accepte une deploy key que sur un seul dépôt) :
+**2.2 Une clé de lecture par dépôt** :
 
 ```bash
 for app in api bo pwa; do ssh-keygen -t ed25519 -N "" -C "cpanel-remontada-$app" -f ~/.ssh/remontada_$app; done
@@ -88,68 +95,106 @@ Host github-remontada-pwa
 EOF
 chmod 600 ~/.ssh/config
 cat ~/.ssh/remontada_api.pub ~/.ssh/remontada_bo.pub ~/.ssh/remontada_pwa.pub   # à coller dans GitHub (étape 1.3)
+ssh -T github-remontada-bo   # après l'étape 1.3 : « Hi ErnestJabea/remontada-backoffice! … »
 ```
 
-**2.3 Configuration des trois applications** (remplacer `release/production` par `release/staging` pour la recette) :
+**2.3 Configuration** — en **préparation** (`GO_LIVE=no`) ; remplacer `<dossier-bo>` et `<dossier-pwa>` par les noms relevés plus haut. `release/staging` = recette, `release/production` = production.
 
 ```bash
-mkdir -p ~/remontada/conf ~/remontada/src ~/remontada/data/uploads
+mkdir -p ~/remontada/conf ~/remontada/src ~/remontada/data/uploads ~/remontada/legacy
 cat > ~/remontada/conf/api.conf <<'EOF'
 KIND=laravel
 REPO_URL=git@github-remontada-api:ErnestJabea/remontada-prospectia-backend.git
-BRANCH=release/production
+BRANCH=release/staging
 SOURCE_DIR=$HOME/remontada/src/api
 BASE_DIR=$HOME/remontada/api
 PUBLIC_LINK=$HOME/public_html/remontada-api
 HEALTHCHECK_URL=https://remontada-api-test.ippc-cm.com/api/v1/health
 PHP_BIN=/opt/cpanel/ea-php83/root/usr/bin/php
 KEEP=5
+GO_LIVE=no
 EOF
 cat > ~/remontada/conf/bo.conf <<'EOF'
 KIND=static
 REPO_URL=git@github-remontada-bo:ErnestJabea/remontada-backoffice.git
-BRANCH=release/production
+BRANCH=release/staging
 SOURCE_DIR=$HOME/remontada/src/bo
 BASE_DIR=$HOME/remontada/bo
-PUBLIC_LINK=$HOME/public_html/remontada-bo
-HEALTHCHECK_URL=https://bo-remontada.ippc-cm.com
+PUBLIC_LINK=$HOME/public_html/<dossier-bo>
+HEALTHCHECK_URL=https://remontada-prospectia-backoffice.ippc-cm.com
 KEEP=5
+GO_LIVE=no
 EOF
 cat > ~/remontada/conf/pwa.conf <<'EOF'
 KIND=static
 REPO_URL=git@github-remontada-pwa:ErnestJabea/remontada-pwa.git
-BRANCH=release/production
+BRANCH=release/staging
 SOURCE_DIR=$HOME/remontada/src/pwa
 BASE_DIR=$HOME/remontada/pwa
-PUBLIC_LINK=$HOME/public_html/remontada-pwa
-HEALTHCHECK_URL=https://pwa.ippc-cm.com
+PUBLIC_LINK=$HOME/public_html/<dossier-pwa>
+HEALTHCHECK_URL=https://remontada-prospectia.ippc-cm.com
 KEEP=5
+GO_LIVE=no
 EOF
 chmod 600 ~/remontada/conf/*.conf
 ```
 
-**2.4 Fichier `.env` de l'API** : `~/remontada/api/shared/.env`, à partir de `laravel/.env.example`. En production : `APP_ENV=production`, `APP_DEBUG=false`, `DB_HOST=localhost` avec la base cPanel, `COOKIE_SECURE=true`, `FRONTEND_ORIGINS=https://bo-remontada.ippc-cm.com,https://pwa.ippc-cm.com`, `UPLOAD_ROOT=/home/<utilisateur>/remontada/data/uploads`, `NOTIFICATIONS_STREAM_MODE=snapshot`. Générer **de nouveaux** secrets (les anciens ont figuré dans l'historique public) :
+**2.4 `.env` de l'API** — `~/remontada/api/shared/.env`, à partir de `laravel/.env.example` :
+`APP_ENV=production`, `APP_DEBUG=false`, `DB_HOST=localhost` + base et utilisateur de **production** (la même base que l'ancienne API), `COOKIE_SECURE=true`,
+`FRONTEND_ORIGINS=https://remontada-prospectia-backoffice.ippc-cm.com,https://remontada-prospectia.ippc-cm.com`,
+`BACKOFFICE_PUBLIC_URL=https://remontada-prospectia-backoffice.ippc-cm.com`, `MISSION_VERIFICATION_PUBLIC_URL=https://remontada-api-test.ippc-cm.com`,
+`UPLOAD_ROOT=/home/<utilisateur>/remontada/data/uploads`, `NOTIFICATIONS_STREAM_MODE=snapshot`, SMTP réel. **Nouveaux** secrets (les anciens ont figuré dans l'historique public) :
 
 ```bash
 mkdir -p ~/remontada/api/shared && touch ~/remontada/api/shared/.env && chmod 600 ~/remontada/api/shared/.env
 php -r 'echo "APP_KEY=base64:".base64_encode(random_bytes(32)).PHP_EOL."JWT_SECRET=".bin2hex(random_bytes(32)).PHP_EOL."JWT_REFRESH_SECRET=".bin2hex(random_bytes(32)).PHP_EOL;'
-# compléter ~/remontada/api/shared/.env avec ces valeurs et celles de .env.example
 ```
 
-**2.5 Sous-domaines** — *Domains → Create A New Domain* : pour chacun, saisir la racine web du tableau (`public_html/remontada-api`, …). cPanel crée un dossier vide ; le premier passage du script le remplace par le lien. Faire pointer l'enregistrement DNS A de `remontada-api-test.ippc-cm.com` vers le serveur cPanel, puis lancer AutoSSL.
+Copier dans `~/remontada/data/uploads` le dossier `uploads/` de l'ancien VPS (`missions/`, `opportunities/`, `reports/`) si possible.
 
-**2.6 Premier passage puis tâches cron** — après une première publication (étape 3) :
+**2.5 Sous-domaine de l'API** — *Domains → Create A New Domain* : `remontada-api-test.ippc-cm.com`, racine `public_html/remontada-api` (cPanel crée un dossier vide, le script le remplacera par le lien). Ne pas toucher aux deux autres sous-domaines.
+
+## 3. Préparation : tout installer et vérifier, sans rien basculer
 
 ```bash
-git clone -q --depth 1 -b release/production git@github-remontada-api:ErnestJabea/remontada-prospectia-backend.git ~/remontada/src/api
-git clone -q --depth 1 -b release/production git@github-remontada-bo:ErnestJabea/remontada-backoffice.git ~/remontada/src/bo
-git clone -q --depth 1 -b release/production git@github-remontada-pwa:ErnestJabea/remontada-pwa.git ~/remontada/src/pwa
+git clone -q --depth 1 -b release/staging git@github-remontada-api:ErnestJabea/remontada-prospectia-backend.git ~/remontada/src/api
+git clone -q --depth 1 -b release/staging git@github-remontada-bo:ErnestJabea/remontada-backoffice.git ~/remontada/src/bo
+git clone -q --depth 1 -b release/staging git@github-remontada-pwa:ErnestJabea/remontada-pwa.git ~/remontada/src/pwa
 for app in api bo pwa; do bash ~/remontada/src/$app/deploy/pull-deploy.sh ~/remontada/conf/$app.conf; done
-ls -l ~/public_html | grep remontada     # trois liens « -> ~/remontada/.../current/... »
-tail ~/remontada/*/deploy.log
+tail -n 40 ~/remontada/*/deploy.log
 ```
 
-*Cron Jobs* (cPanel) :
+Attendu : « Prête (préparation, vérifiée sur le serveur) » pour les trois, et pour l'API le détail de `remontada:check` sans aucune ligne « ÉCHEC ». Pour relancer la vérification seule :
+
+```bash
+cd ~/remontada/api/current && /opt/cpanel/ea-php83/root/usr/bin/php artisan remontada:check
+```
+
+**Tester l'API comme un utilisateur, avant tout le monde** (si l'enregistrement DNS de `remontada-api-test` pointe encore vers l'ancien VPS) : sur ton PC, ajouter au fichier `C:\Windows\System32\drivers\etc\hosts` (Bloc-notes lancé en administrateur) la ligne `<IP du serveur cPanel> remontada-api-test.ippc-cm.com`. Ton navigateur seul utilise alors la nouvelle API ; les sites actuels du backoffice et de la PWA l'appellent déjà. Ouvrir `https://remontada-api-test.ippc-cm.com/api/v1/health` (accepter l'avertissement de certificat tant qu'AutoSSL n'a pas tourné), puis se connecter au backoffice et à la PWA et parcourir les écrans. Retirer la ligne après le test.
+
+## 4. Bascule, application par application
+
+**4.1 API** — faire pointer l'enregistrement DNS A de `remontada-api-test.ippc-cm.com` vers le serveur cPanel (si la zone est gérée dans cPanel, c'est déjà fait à la création du sous-domaine), lancer AutoSSL, puis :
+
+```bash
+sed -i 's/^GO_LIVE=no/GO_LIVE=yes/' ~/remontada/conf/api.conf
+bash ~/remontada/src/api/deploy/pull-deploy.sh ~/remontada/conf/api.conf --check
+```
+
+Les frontends actuels retrouvent leur API à ce moment-là.
+
+**4.2 Backoffice, puis PWA** — l'ancien site part dans `legacy/`, le lien prend sa place (exemple pour le backoffice) :
+
+```bash
+mv ~/public_html/<dossier-bo> ~/remontada/legacy/bo-$(date +%Y%m%d)
+sed -i 's/^GO_LIVE=no/GO_LIVE=yes/' ~/remontada/conf/bo.conf
+bash ~/remontada/src/bo/deploy/pull-deploy.sh ~/remontada/conf/bo.conf           # crée public_html/<dossier-bo> -> ~/remontada/bo/current/site
+bash ~/remontada/src/bo/deploy/pull-deploy.sh ~/remontada/conf/bo.conf --check   # le site public sert bien la nouvelle version
+```
+
+Retour à l'ancien site, en deux commandes : `rm ~/public_html/<dossier-bo> && mv ~/remontada/legacy/bo-<date> ~/public_html/<dossier-bo>` (et remettre `GO_LIVE=no`).
+
+**4.3 Tâches cron** (cPanel → *Cron Jobs*), une fois la bascule faite :
 
 ```
 */5 * * * * bash $HOME/remontada/src/api/deploy/pull-deploy.sh $HOME/remontada/conf/api.conf
@@ -160,19 +205,13 @@ tail ~/remontada/*/deploy.log
 
 Le script ne fait rien tant qu'aucune nouvelle version n'est publiée. En cas d'échec, cron envoie la sortie à l'adresse e-mail du compte cPanel.
 
-## 3. Publier une version
+## 5. Publier une version
 
 - **Recette** : automatique après chaque merge sur `main` (branche `release/staging`).
-- **Production** : *Actions → Release → Run workflow → production*, puis approuver. Le serveur l'installe en 5 minutes au plus ; suivi dans `~/remontada/*/deploy.log`.
+- **Production** : *Actions → Release → Run workflow → production*, puis approuver ; dans les `.conf`, `BRANCH=release/production`. Le serveur l'installe en 5 minutes au plus ; suivi dans `~/remontada/*/deploy.log`.
 
-## 4. Revenir en arrière
+## 6. Revenir en arrière
 
-- Immédiat, sur le serveur : `bash ~/remontada/src/api/deploy/pull-deploy.sh ~/remontada/conf/api.conf --rollback`
-- Durable : relancer *Release* vers `production` avec le champ **ref** = commit précédent.
-- Une version qui ne répond pas après la bascule est annulée automatiquement.
-
-## 5. Bascule depuis l'ancienne API Node
-
-1. Sauvegarder la base (phpMyAdmin → Exporter) et récupérer si possible `uploads/` de l'ancien VPS dans `~/remontada/data/uploads`.
-2. Vider la file hors-ligne des PWA (demander aux commerciaux de synchroniser).
-3. Une seule source de tâches planifiées : n'activer le cron `schedule:run` qu'une fois l'ancienne API arrêtée.
+- Version précédente, immédiatement : `bash ~/remontada/src/api/deploy/pull-deploy.sh ~/remontada/conf/api.conf --rollback`
+- Durable : relancer *Release* avec le champ **ref** = commit précédent.
+- Une version qui ne passe pas `remontada:check`, ou qui ne répond pas après la bascule, n'est jamais laissée en ligne.
