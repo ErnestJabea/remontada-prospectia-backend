@@ -27,7 +27,7 @@ GitHub n'a **aucun accès** au serveur et ne stocke **aucun secret** cPanel. Les
 | Backoffice | `remontada-backoffice` | `remontada-prospectia-backoffice.ippc-cm.com` | **inchangée** : son dossier actuel dans `public_html` |
 | PWA terrain | `remontada-pwa` | `remontada-prospectia.ippc-cm.com` | **inchangée** : son dossier actuel dans `public_html` |
 
-Relever le nom exact des deux dossiers actuels dans cPanel → *Domains*, colonne *Document Root* : ils sont notés `<dossier-bo>` et `<dossier-pwa>` ci-dessous. L'API, autrefois sur un VPS, est recréée sur cPanel sous le **même nom**.
+Dossiers relevés dans cPanel → *Domains*, colonne *Document Root* (`uapi DomainInfo domains_data`). L'API, autrefois sur un VPS, est recréée sur cPanel sous le **même nom**.
 
 ## Arborescence sur le serveur
 
@@ -45,8 +45,8 @@ Tout le code vit **hors** de `public_html`, qui ne contient **que des liens symb
 
 ~/public_html/
 ├── remontada-api  -> ~/remontada/api/current/public
-├── <dossier-bo>   -> ~/remontada/bo/current/site      (après la bascule)
-└── <dossier-pwa>  -> ~/remontada/pwa/current/site     (après la bascule)
+├── remontada-prospectia-backoffice   -> ~/remontada/bo/current/site      (après la bascule)
+└── remontada-prospectia  -> ~/remontada/pwa/current/site     (après la bascule)
 ```
 
 Les liens de `public_html` ne changent jamais : c'est `current` qui passe d'une version à l'autre. Pour l'API, seul `public/` est exposé ; `.env`, `vendor/` et `storage/` restent inaccessibles depuis le web. Apache suit ces liens (`SymLinksIfOwnerMatch`, actif par défaut sur cPanel) car lien et cible appartiennent au même utilisateur.
@@ -70,7 +70,7 @@ Garde-fous du script : un dossier **vide** (créé par cPanel avec le sous-domai
 
 ## 2. Serveur cPanel (une fois, en SSH)
 
-**2.1 PHP** — *MultiPHP Manager* : PHP 8.3 pour `remontada-api-test.ippc-cm.com` (extensions `pdo_mysql`, `mbstring`, `intl`, `gd`, `zip`, `bcmath`, `fileinfo`). Chemin : `ls /opt/cpanel/ea-php83/root/usr/bin/php`.
+**2.1 PHP** — *MultiPHP Manager* : PHP 8.3 pour `remontada-api-test.ippc-cm.com` (extensions `pdo_mysql`, `mbstring`, `intl`, `gd`, `zip`, `bcmath`, `fileinfo`). En SSH, `/usr/local/bin/php -v` doit afficher 8.3 ou plus : c'est le PHP choisi pour le compte (CloudLinux), utilisé ci-dessous pour `PHP_BIN` et la tâche cron.
 
 **2.2 Une clé de lecture par dépôt** :
 
@@ -98,7 +98,7 @@ cat ~/.ssh/remontada_api.pub ~/.ssh/remontada_bo.pub ~/.ssh/remontada_pwa.pub   
 ssh -T github-remontada-bo   # après l'étape 1.3 : « Hi ErnestJabea/remontada-backoffice! … »
 ```
 
-**2.3 Configuration** — en **préparation** (`GO_LIVE=no`) ; remplacer `<dossier-bo>` et `<dossier-pwa>` par les noms relevés plus haut. `release/staging` = recette, `release/production` = production.
+**2.3 Configuration** — en **préparation** (`GO_LIVE=no`). `release/staging` = recette, `release/production` = production.
 
 ```bash
 mkdir -p ~/remontada/conf ~/remontada/src ~/remontada/data/uploads ~/remontada/legacy
@@ -110,7 +110,7 @@ SOURCE_DIR=$HOME/remontada/src/api
 BASE_DIR=$HOME/remontada/api
 PUBLIC_LINK=$HOME/public_html/remontada-api
 HEALTHCHECK_URL=https://remontada-api-test.ippc-cm.com/api/v1/health
-PHP_BIN=/opt/cpanel/ea-php83/root/usr/bin/php
+PHP_BIN=/usr/local/bin/php
 KEEP=5
 GO_LIVE=no
 EOF
@@ -120,7 +120,7 @@ REPO_URL=git@github-remontada-bo:ErnestJabea/remontada-backoffice.git
 BRANCH=release/staging
 SOURCE_DIR=$HOME/remontada/src/bo
 BASE_DIR=$HOME/remontada/bo
-PUBLIC_LINK=$HOME/public_html/<dossier-bo>
+PUBLIC_LINK=$HOME/public_html/remontada-prospectia-backoffice
 HEALTHCHECK_URL=https://remontada-prospectia-backoffice.ippc-cm.com
 KEEP=5
 GO_LIVE=no
@@ -131,7 +131,7 @@ REPO_URL=git@github-remontada-pwa:ErnestJabea/remontada-pwa.git
 BRANCH=release/staging
 SOURCE_DIR=$HOME/remontada/src/pwa
 BASE_DIR=$HOME/remontada/pwa
-PUBLIC_LINK=$HOME/public_html/<dossier-pwa>
+PUBLIC_LINK=$HOME/public_html/remontada-prospectia
 HEALTHCHECK_URL=https://remontada-prospectia.ippc-cm.com
 KEEP=5
 GO_LIVE=no
@@ -139,16 +139,85 @@ EOF
 chmod 600 ~/remontada/conf/*.conf
 ```
 
-**2.4 `.env` de l'API** — `~/remontada/api/shared/.env`, à partir de `laravel/.env.example` :
-`APP_ENV=production`, `APP_DEBUG=false`, `DB_HOST=localhost` + base et utilisateur de **production** (la même base que l'ancienne API), `COOKIE_SECURE=true`,
-`FRONTEND_ORIGINS=https://remontada-prospectia-backoffice.ippc-cm.com,https://remontada-prospectia.ippc-cm.com`,
-`BACKOFFICE_PUBLIC_URL=https://remontada-prospectia-backoffice.ippc-cm.com`, `MISSION_VERIFICATION_PUBLIC_URL=https://remontada-api-test.ippc-cm.com`,
-`UPLOAD_ROOT=/home/<utilisateur>/remontada/data/uploads`, `NOTIFICATIONS_STREAM_MODE=snapshot`, SMTP réel. **Nouveaux** secrets (les anciens ont figuré dans l'historique public) :
+**2.4 `.env` de l'API** — `~/remontada/api/shared/.env`. Le bloc ci-dessous génère `APP_KEY` et de **nouveaux** secrets JWT directement dans le fichier (les anciens ont figuré dans l'historique public), crée le dossier des pièces jointes et demande la base MySQL de production (`c2815109c_…`, celle qui contient les tables `crm_…`) et le compte SMTP ; les mots de passe ne s'affichent pas.
 
 ```bash
-mkdir -p ~/remontada/api/shared && touch ~/remontada/api/shared/.env && chmod 600 ~/remontada/api/shared/.env
-php -r 'echo "APP_KEY=base64:".base64_encode(random_bytes(32)).PHP_EOL."JWT_SECRET=".bin2hex(random_bytes(32)).PHP_EOL."JWT_REFRESH_SECRET=".bin2hex(random_bytes(32)).PHP_EOL;'
+ENVF=~/remontada/api/shared/.env; mkdir -p "$(dirname "$ENVF")" ~/remontada/data/uploads
+[ -s "$ENVF" ] && cp "$ENVF" "$ENVF.bak-$(date +%Y%m%d%H%M)"
+q() { case "$1" in *"'"*) printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"$]/\\&/g')";; *) printf "'%s'" "$1";; esac; }
+read -p  "Base MySQL cPanel (ex. c2815109c_xxx) : " DBN
+read -p  "Utilisateur MySQL : " DBU
+read -s -p "Mot de passe MySQL : " DBP; echo
+read -p  "Serveur SMTP (ex. mail.ippc-cm.com) : " SMH
+read -p  "Port SMTP [587] : " SMPORT; SMPORT=${SMPORT:-587}
+read -p  "Compte SMTP (adresse e-mail) : " SMU
+read -s -p "Mot de passe SMTP : " SMP; echo
+read -p  "Adresse d'expédition [$SMU] : " SMF; SMF=${SMF:-$SMU}
+umask 077; cat > "$ENVF" <<EOF
+APP_NAME="Remontada Prospectia API"
+APP_ENV=production
+APP_KEY=base64:$(php -r 'echo base64_encode(random_bytes(32));')
+APP_DEBUG=false
+APP_URL=https://remontada-api-test.ippc-cm.com
+APP_TIMEZONE=Africa/Douala
+APP_LOCALE=fr
+APP_FALLBACK_LOCALE=fr
+LOG_CHANNEL=stack
+LOG_STACK=daily
+LOG_LEVEL=info
+
+DB_CONNECTION=mysql
+DB_HOST=localhost
+DB_PORT=3306
+DB_DATABASE=$(q "$DBN")
+DB_USERNAME=$(q "$DBU")
+DB_PASSWORD=$(q "$DBP")
+DB_WALL_TIMEZONE=Africa/Douala
+
+SESSION_DRIVER=array
+CACHE_STORE=file
+QUEUE_CONNECTION=sync
+
+JWT_SECRET=$(php -r 'echo bin2hex(random_bytes(32));')
+JWT_EXPIRES_IN=1h
+JWT_REFRESH_SECRET=$(php -r 'echo bin2hex(random_bytes(32));')
+JWT_REFRESH_EXPIRES_IN=7d
+
+ALLOWED_ORIGINS=
+FRONTEND_ORIGINS=https://remontada-prospectia-backoffice.ippc-cm.com,https://remontada-prospectia.ippc-cm.com
+COOKIE_SECURE=true
+COOKIE_SAMESITE=lax
+TRUST_PROXY_HOPS=0
+API_BODY_LIMIT=512kb
+API_RATE_LIMIT_DISABLED=false
+
+MISSION_VERIFICATION_PUBLIC_URL=https://remontada-api-test.ippc-cm.com
+BACKOFFICE_PUBLIC_URL=https://remontada-prospectia-backoffice.ippc-cm.com
+NODE_TZ_LABEL="West Africa Standard Time"
+UPLOAD_ROOT=$HOME/remontada/data/uploads
+
+MAIL_MAILER=smtp
+MAIL_HOST=$(q "$SMH")
+MAIL_PORT=$SMPORT
+MAIL_USERNAME=$(q "$SMU")
+MAIL_PASSWORD=$(q "$SMP")
+MAIL_ENCRYPTION=tls
+MAIL_FROM_ADDRESS=$(q "$SMF")
+MAIL_FROM_NAME="Remontada Prospectia"
+LOG_DEV_OTP=false
+
+NOTIFICATIONS_STREAM_MODE=snapshot
+NOTIFICATIONS_STREAM_RETRY_MS=20000
+NOTIFICATION_DELIVERY_FREQUENCY=minute
+
+VAPID_PUBLIC_KEY=
+VAPID_PRIVATE_KEY=
+VAPID_SUBJECT=
+EOF
+unset DBP SMP; chmod 600 "$ENVF"
 ```
+
+Le fichier peut ensuite être modifié à la main (`nano ~/remontada/api/shared/.env`) : garder les apostrophes autour des valeurs. Reprendre les clés `VAPID_*` de l'ancienne API permet aux téléphones déjà abonnés de continuer à recevoir les notifications push.
 
 Copier dans `~/remontada/data/uploads` le dossier `uploads/` de l'ancien VPS (`missions/`, `opportunities/`, `reports/`) si possible.
 
@@ -167,8 +236,19 @@ tail -n 40 ~/remontada/*/deploy.log
 Attendu : « Prête (préparation, vérifiée sur le serveur) » pour les trois, et pour l'API le détail de `remontada:check` sans aucune ligne « ÉCHEC ». Pour relancer la vérification seule :
 
 ```bash
-cd ~/remontada/api/current && /opt/cpanel/ea-php83/root/usr/bin/php artisan remontada:check
+cd ~/remontada/api/current && /usr/local/bin/php artisan remontada:check
 ```
+
+**Si `remontada:check` signale un schéma incomplet** (base de production antérieure à certaines évolutions), appliquer les mises à niveau de `database/schema/upgrades/`. Elles ne font qu'**ajouter** (colonnes, tables, valeurs autorisées), ne touchent à aucune donnée existante et peuvent être rejouées sans risque. Sauvegarder d'abord :
+
+```bash
+read -p "Base : " DBN; read -p "Utilisateur MySQL : " DBU
+mysqldump -u "$DBU" -p --single-transaction --routines "$DBN" > ~/remontada/data/sauvegarde-$(date +%Y%m%d-%H%M).sql   # sauvegarde complète
+for f in ~/remontada/src/api/database/schema/upgrades/*.sql; do echo "== $f"; mysql -u "$DBU" -p "$DBN" < "$f" || break; done
+bash ~/remontada/src/api/deploy/pull-deploy.sh ~/remontada/conf/api.conf --force
+```
+
+(Le mot de passe MySQL est demandé à chaque commande. Sans SSH : phpMyAdmin → la base → *Exporter*, puis *Importer* chaque fichier de `upgrades/`.)
 
 **Tester l'API comme un utilisateur, avant tout le monde** (si l'enregistrement DNS de `remontada-api-test` pointe encore vers l'ancien VPS) : sur ton PC, ajouter au fichier `C:\Windows\System32\drivers\etc\hosts` (Bloc-notes lancé en administrateur) la ligne `<IP du serveur cPanel> remontada-api-test.ippc-cm.com`. Ton navigateur seul utilise alors la nouvelle API ; les sites actuels du backoffice et de la PWA l'appellent déjà. Ouvrir `https://remontada-api-test.ippc-cm.com/api/v1/health` (accepter l'avertissement de certificat tant qu'AutoSSL n'a pas tourné), puis se connecter au backoffice et à la PWA et parcourir les écrans. Retirer la ligne après le test.
 
@@ -186,13 +266,13 @@ Les frontends actuels retrouvent leur API à ce moment-là.
 **4.2 Backoffice, puis PWA** — l'ancien site part dans `legacy/`, le lien prend sa place (exemple pour le backoffice) :
 
 ```bash
-mv ~/public_html/<dossier-bo> ~/remontada/legacy/bo-$(date +%Y%m%d)
+mv ~/public_html/remontada-prospectia-backoffice ~/remontada/legacy/bo-$(date +%Y%m%d)
 sed -i 's/^GO_LIVE=no/GO_LIVE=yes/' ~/remontada/conf/bo.conf
-bash ~/remontada/src/bo/deploy/pull-deploy.sh ~/remontada/conf/bo.conf           # crée public_html/<dossier-bo> -> ~/remontada/bo/current/site
+bash ~/remontada/src/bo/deploy/pull-deploy.sh ~/remontada/conf/bo.conf           # crée public_html/remontada-prospectia-backoffice -> ~/remontada/bo/current/site
 bash ~/remontada/src/bo/deploy/pull-deploy.sh ~/remontada/conf/bo.conf --check   # le site public sert bien la nouvelle version
 ```
 
-Retour à l'ancien site, en deux commandes : `rm ~/public_html/<dossier-bo> && mv ~/remontada/legacy/bo-<date> ~/public_html/<dossier-bo>` (et remettre `GO_LIVE=no`).
+Retour à l'ancien site, en deux commandes : `rm ~/public_html/remontada-prospectia-backoffice && mv ~/remontada/legacy/bo-<date> ~/public_html/remontada-prospectia-backoffice` (et remettre `GO_LIVE=no`).
 
 **4.3 Tâches cron** (cPanel → *Cron Jobs*), une fois la bascule faite :
 
@@ -200,7 +280,7 @@ Retour à l'ancien site, en deux commandes : `rm ~/public_html/<dossier-bo> && m
 */5 * * * * bash $HOME/remontada/src/api/deploy/pull-deploy.sh $HOME/remontada/conf/api.conf
 */5 * * * * bash $HOME/remontada/src/bo/deploy/pull-deploy.sh $HOME/remontada/conf/bo.conf
 */5 * * * * bash $HOME/remontada/src/pwa/deploy/pull-deploy.sh $HOME/remontada/conf/pwa.conf
-* * * * * cd $HOME/remontada/api/current && /opt/cpanel/ea-php83/root/usr/bin/php artisan schedule:run >> /dev/null 2>&1
+* * * * * cd $HOME/remontada/api/current && /usr/local/bin/php artisan schedule:run >> /dev/null 2>&1
 ```
 
 Le script ne fait rien tant qu'aucune nouvelle version n'est publiée. En cas d'échec, cron envoie la sortie à l'adresse e-mail du compte cPanel.

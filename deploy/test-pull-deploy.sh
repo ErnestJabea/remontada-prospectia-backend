@@ -48,11 +48,20 @@ serves() { curl -fsS "$URL" | grep -q "$1.js"; }
 
 publish v1
 git clone -q --depth 1 --branch release/production "$ORIGIN" "$HOME/remontada/src/app"
-run; [ "$(basename "$(readlink "$BASE/current")")" = "$(cat "$BASE/.deployed")" ] || ko "1 : lien current incorrect"
+# Session au umask restrictif (ex. après « umask 077 ») : Apache doit quand même lire le site.
+( umask 077; run ); [ "$(basename "$(readlink "$BASE/current")")" = "$(cat "$BASE/.deployed")" ] || ko "1 : lien current incorrect"
 serves v1 && ok "1 : première version en ligne" || ko "1 : v1 non servie"
 if [ -L "$WEBROOT/app" ] && [ "$(readlink "$WEBROOT/app")" = "$BASE/current/site" ] && [ -z "$(find "$WEBROOT" -mindepth 1 ! -type l)" ]; then
   ok "1 : public_html ne contient que le lien app -> current/site"
 else ko "1 : public_html incorrect"; fi
+o() { local m; m="$(stat -c %a "$1")"; echo "${m: -1}"; }   # droits « autres » (Apache)
+web_readable() { # $1 = version installée
+  local d
+  for d in "$BASE" "$BASE/releases" "$1" "$1/site" "$1/site/assets"; do [ $(( $(o "$d") & 1 )) -ne 0 ] || return 1; done
+  [ $(( $(o "$1/site/index.html") & 4 )) -ne 0 ] && [ "$(o "$1/deploy/pull-deploy.sh")" = 0 ]
+}
+web_readable "$(readlink "$BASE/current")" \
+  && ok "1 : droits : site lisible par Apache malgré umask 077, reste de la version privé" || ko "1 : droits incorrects"
 
 run; [ "$(wc -l < "$BASE/deploy.log")" -eq 3 ] && ok "2 : aucune action sans nouvelle version" || ko "2 : redéploiement inutile"
 

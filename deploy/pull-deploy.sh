@@ -27,7 +27,7 @@
 #    BASE_DIR=$HOME/remontada/api                    # releases/, shared/, current
 #    PUBLIC_LINK=$HOME/public_html/remontada-api     # lien créé/vérifié par le script
 #    HEALTHCHECK_URL=https://remontada-api-test.ippc-cm.com/api/v1/health
-#    PHP_BIN=/opt/cpanel/ea-php83/root/usr/bin/php   # laravel uniquement
+#    PHP_BIN=/usr/local/bin/php                      # laravel uniquement (PHP 8.3+)
 #    KEEP=5                                          # versions conservées
 #    GO_LIVE=no                                      # préparation (voir plus bas) ; yes = en ligne
 #
@@ -43,6 +43,9 @@
 #            --check (vérifie la version active, y compris par l'adresse publique)
 # =============================================================================
 set -Eeuo pipefail
+# Droits prévisibles quel que soit le umask de la session (cron, SSH) : le code
+# reste privé, seul le dossier web est rendu lisible par Apache (voir plus bas).
+umask 027
 
 CONF="${1:?Chemin du fichier de configuration attendu}"
 ACTION="${2:-}"
@@ -74,6 +77,9 @@ mkdir -p "$BASE_DIR/releases"
 
 log() { printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(basename "$BASE_DIR")" "$*" | tee -a "$LOG"; }
 fail() { log "ÉCHEC : $*"; exit 1; }
+if [ "$KIND" = laravel ] && ! command -v "$PHP_BIN" >/dev/null 2>&1; then
+  fail "PHP introuvable : $PHP_BIN (corriger PHP_BIN dans $CONF ; sur CloudLinux : /usr/local/bin/php)"
+fi
 
 # Un seul déploiement à la fois (mkdir est atomique, flock n'existe pas partout).
 LOCK="$BASE_DIR/.deploy.lock"
@@ -165,6 +171,10 @@ MODE_LABEL=""; [ "$GO_LIVE" = yes ] || MODE_LABEL=" — mode préparation"
 log "Nouvelle version $NEW ($(git -C "$SOURCE_DIR" log -1 --format=%s FETCH_HEAD))$MODE_LABEL"
 rm -rf "$REL" && mkdir -p "$REL"
 git -C "$SOURCE_DIR" archive FETCH_HEAD | tar -x -C "$REL" || fail "extraction de la version"
+# Apache (autre utilisateur que le compte) doit traverser le chemin et lire le
+# dossier web ; le reste de la version (vendor, config, .env) reste privé.
+chmod go+x "$(dirname "$BASE_DIR")" "$BASE_DIR" "$BASE_DIR/releases" "$REL"
+chmod -R go+rX "$REL/$WEB_SUBDIR" 2>/dev/null || true
 
 # 2. Préparation selon le type d'application
 if [ "$KIND" = laravel ]; then

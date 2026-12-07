@@ -116,6 +116,30 @@ jobs:
           php artisan key:generate --force
       - name: Charger le schéma de référence
         run: mysql -h 127.0.0.1 -uroot -proot nexus_crm_test < database/schema/baseline-node.sql
+      - name: Mise à niveau d'une base de production ancienne (MariaDB, comme cPanel)
+        if: startsWith(matrix.db, 'mariadb')
+        shell: bash
+        env:
+          DB_DATABASE: nexus_crm_upgrade
+          UPLOAD_ROOT: ${{ github.workspace }}/laravel/storage/app/private/uploads
+        run: |
+          set -euo pipefail
+          M="mysql -h 127.0.0.1 -uroot -proot"
+          $M -e "CREATE DATABASE nexus_crm_upgrade CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+          $M nexus_crm_upgrade < database/schema/baseline-node.sql
+          # État de la production avant les objectifs qualitatifs et les relances
+          $M nexus_crm_upgrade -e "
+            ALTER TABLE crm_objectives DROP COLUMN objective_nature, DROP COLUMN qualitative_criteria, DROP COLUMN qualitative_rating, DROP COLUMN qualitative_evidence;
+            ALTER TABLE objectif_resultats DROP COLUMN result_type, DROP COLUMN qualitative_rating, DROP COLUMN qualitative_evidence;
+            ALTER TABLE crm_opportunity_actions DROP COLUMN due_at_utc;
+            DROP TABLE followup_reminders;
+            ALTER TABLE kpis MODIFY COLUMN type ENUM('QUANTITATIVE','FINANCIAL','PERCENTAGE','CALCULATED','MANUAL') NOT NULL;"
+          mkdir -p storage/app/private/uploads
+          if php artisan remontada:check > before.txt; then cat before.txt; echo "::error::base ancienne acceptée"; exit 1; fi
+          grep -q "crm_objectives.objective_nature" before.txt && grep -q "kpis.type (QUALITATIVE)" before.txt
+          for pass in 1 2; do $M nexus_crm_upgrade < database/schema/upgrades/2026-12-objectifs-qualitatifs-et-relances.sql; done
+          php artisan remontada:check | tee after.txt   # code de sortie vérifié (pipefail)
+          grep -q "schéma compatible (52 tables)" after.txt && grep -q "listes de valeurs (ENUM) compatibles" after.txt
       - name: Routes
         run: php artisan route:list --path=api > /dev/null
       - name: Tests
