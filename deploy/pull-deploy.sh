@@ -57,8 +57,8 @@ fi
 trap 'rm -rf "$LOCK"; rm -f "$PULL_DEPLOY_COPY"' EXIT
 
 health() {
-  local i
-  for i in 1 2 3 4 5 6; do
+  local _attempt
+  for _attempt in 1 2 3 4 5 6; do
     if [ "$KIND" = laravel ]; then
       curl -fsS --max-time 10 "$HEALTHCHECK_URL" 2>/dev/null | grep -q '"status":"ok"' && return 0
     else
