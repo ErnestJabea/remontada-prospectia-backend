@@ -27,7 +27,7 @@
 #    BASE_DIR=$HOME/remontada/api                    # releases/, shared/, current
 #    PUBLIC_LINK=$HOME/public_html/remontada-api     # lien créé/vérifié par le script
 #    HEALTHCHECK_URL=https://remontada-api-test.ippc-cm.com/api/v1/health
-#    PHP_BIN=/opt/cpanel/ea-php83/root/usr/bin/php   # laravel uniquement
+#    PHP_BIN=/usr/local/bin/php                      # laravel uniquement (PHP 8.3+)
 #    KEEP=5                                          # versions conservées
 #    GO_LIVE=no                                      # préparation (voir plus bas) ; yes = en ligne
 #
@@ -74,6 +74,9 @@ mkdir -p "$BASE_DIR/releases"
 
 log() { printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(basename "$BASE_DIR")" "$*" | tee -a "$LOG"; }
 fail() { log "ÉCHEC : $*"; exit 1; }
+if [ "$KIND" = laravel ] && ! command -v "$PHP_BIN" >/dev/null 2>&1; then
+  fail "PHP introuvable : $PHP_BIN (corriger PHP_BIN dans $CONF ; sur CloudLinux : /usr/local/bin/php)"
+fi
 
 # Un seul déploiement à la fois (mkdir est atomique, flock n'existe pas partout).
 LOCK="$BASE_DIR/.deploy.lock"

@@ -86,31 +86,51 @@ class RemontadaCheck extends Command
         return self::SUCCESS;
     }
 
-    /** Chaque table et colonne du schéma de référence doit exister (les ajouts sont tolérés). */
+    /**
+     * Chaque table et colonne du schéma de référence doit exister, et chaque liste
+     * de valeurs (ENUM) doit accepter au moins les valeurs attendues par le code.
+     * Les ajouts (tables, colonnes, valeurs en plus) sont tolérés.
+     */
     private function checkSchema(): void
     {
         $sql = (string) @file_get_contents(database_path('schema/baseline-node.sql'));
         preg_match_all('/CREATE TABLE `([^`]+)` \((.*?)\n\)/s', $sql, $tables, PREG_SET_ORDER);
         $actual = [];
-        foreach (DB::select('SELECT TABLE_NAME t, COLUMN_NAME c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()') as $row) {
-            $actual[$row->t][$row->c] = true;
+        foreach (DB::select('SELECT TABLE_NAME t, COLUMN_NAME c, COLUMN_TYPE ty FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()') as $row) {
+            $actual[$row->t][$row->c] = (string) $row->ty;
         }
         $missing = [];
+        $enums = [];
         foreach ($tables as [, $table, $body]) {
             if (! isset($actual[$table])) {
                 $missing[] = "table $table";
 
                 continue;
             }
-            preg_match_all('/^\s+`([^`]+)`/m', $body, $cols);
-            foreach ($cols[1] as $col) {
+            preg_match_all('/^\s+`([^`]+)` (enum\([^)]*\)|\S+)/mi', $body, $cols, PREG_SET_ORDER);
+            foreach ($cols as [, $col, $type]) {
                 if (! isset($actual[$table][$col])) {
                     $missing[] = "$table.$col";
+                } elseif ($absent = array_diff(self::enumValues($type), self::enumValues($actual[$table][$col]))) {
+                    $enums[] = "$table.$col (".implode(', ', $absent).')';
                 }
             }
         }
         $this->check($tables !== [] && $missing === [], 'schéma compatible ('.count($tables).' tables)',
             'schéma incomplet : '.implode(', ', array_slice($missing, 0, 15)).(count($missing) > 15 ? '…' : ''));
+        $this->check($enums === [], 'listes de valeurs (ENUM) compatibles',
+            'valeurs manquantes : '.implode(' ; ', array_slice($enums, 0, 10)).(count($enums) > 10 ? '…' : ''));
+    }
+
+    /** @return list<string> valeurs d'un type enum('A','B') ; [] pour tout autre type */
+    private static function enumValues(string $type): array
+    {
+        if (! preg_match('/^enum\((.*)\)$/i', $type, $m)) {
+            return [];
+        }
+        preg_match_all("/'((?:[^']|'')*)'/", $m[1], $values);
+
+        return array_map(fn ($v) => str_replace("''", "'", $v), $values[1]);
     }
 
     /** Essai d'écriture réel : is_writable() se trompe sur certains systèmes de fichiers et ACL. */
