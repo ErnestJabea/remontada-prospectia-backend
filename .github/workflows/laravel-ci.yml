@@ -3,10 +3,10 @@ name: Laravel API CI
 on:
   pull_request:
     branches: [main]
-    paths: ['laravel/**', '.github/workflows/laravel-*.yml', '.github/actions/laravel-build/**']
+    paths: ['laravel/**', 'deploy/**', '.github/workflows/laravel-*.yml', '.github/actions/laravel-build/**']
   push:
     branches: [main]
-    paths: ['laravel/**', '.github/workflows/laravel-*.yml', '.github/actions/laravel-build/**']
+    paths: ['laravel/**', 'deploy/**', '.github/workflows/laravel-*.yml', '.github/actions/laravel-build/**']
 
 permissions:
   contents: read
@@ -120,6 +120,15 @@ jobs:
         run: php artisan route:list --path=api > /dev/null
       - name: Tests
         run: php artisan test
+
+  pull-deploy:
+    name: Script de déploiement serveur
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n deploy/pull-deploy.sh && shellcheck -S warning deploy/pull-deploy.sh
+      - run: bash deploy/test-pull-deploy.sh
 
   build:
     name: Archive de release

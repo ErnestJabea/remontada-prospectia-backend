@@ -1,5 +1,11 @@
 # Déploiement de l'API Laravel sur cPanel (CI/CD GitHub Actions)
 
+> **Mise à jour : le déploiement est désormais « pull »** — le serveur va chercher
+> les versions sur GitHub. Le guide à suivre est [`deploy/README.md`](../../deploy/README.md).
+> Les sections 1 et 2 ci-dessous (secrets cPanel dans GitHub, déploiement poussé
+> par SSH/FTPS) sont **obsolètes** ; les sections suivantes restent valables.
+
+
 ## Chaîne de livraison
 
 ```

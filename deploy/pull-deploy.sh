@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  Déploiement « pull » pour cPanel — Remontada Prospectia
+#
+#  Le serveur va chercher la dernière version publiée par GitHub Actions sur la
+#  branche release/<environnement>, l'installe dans un nouveau dossier, bascule
+#  dessus de façon atomique (lien symbolique « current »), vérifie que le site
+#  répond, et revient automatiquement à la version précédente sinon.
+#  GitHub n'a besoin d'aucun accès au serveur ; le serveur n'a qu'une clé en
+#  lecture seule (deploy key) sur le dépôt.
+#
+#  Usage (cron, toutes les 5 minutes) :
+#    */5 * * * * bash $HOME/deploy-src/<app>/deploy/pull-deploy.sh $HOME/.remontada-deploy/<app>.conf
+#
+#  Fichier de configuration (variables bash) :
+#    KIND=laravel | static
+#    REPO_URL=git@github-remontada-api:ErnestJabea/remontada-prospectia-backend.git
+#    BRANCH=release/production
+#    SOURCE_DIR=$HOME/deploy-src/remontada-api      # clone léger de la branche
+#    BASE_DIR=$HOME/remontada-api                    # releases/, shared/, current
+#    HEALTHCHECK_URL=https://remontada-api-test.ippc-cm.com/api/v1/health
+#    PHP_BIN=/opt/cpanel/ea-php83/root/usr/bin/php   # laravel uniquement
+#    KEEP=5                                          # versions conservées
+#  Options : --force (redéploie même version), --rollback (revient à la précédente)
+# =============================================================================
+set -Eeuo pipefail
+
+CONF="${1:?Chemin du fichier de configuration attendu}"
+ACTION="${2:-}"
+
+# Le script se trouve dans le dépôt qu'il met à jour : on s'exécute depuis une
+# copie temporaire pour ne jamais lire un fichier en cours de remplacement.
+if [ -z "${PULL_DEPLOY_COPY:-}" ]; then
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pull-deploy.XXXXXX")"
+  cp "$0" "$tmp"
+  PULL_DEPLOY_COPY="$tmp" exec bash "$tmp" "$@"
+fi
+trap 'rm -f "$PULL_DEPLOY_COPY"' EXIT
+
+# shellcheck source=/dev/null
+source "$CONF"
+: "${KIND:?}" "${REPO_URL:?}" "${BRANCH:?}" "${SOURCE_DIR:?}" "${BASE_DIR:?}" "${HEALTHCHECK_URL:?}"
+KEEP="${KEEP:-5}"
+PHP_BIN="${PHP_BIN:-php}"
+LOG="$BASE_DIR/deploy.log"
+mkdir -p "$BASE_DIR/releases"
+
+log() { printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(basename "$BASE_DIR")" "$*" | tee -a "$LOG"; }
+fail() { log "ÉCHEC : $*"; exit 1; }
+
+# Un seul déploiement à la fois (mkdir est atomique, flock n'existe pas partout).
+LOCK="$BASE_DIR/.deploy.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  # Verrou abandonné depuis plus d'une heure : on le reprend.
+  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rm -rf "$LOCK"; mkdir "$LOCK"; else exit 0; fi
+fi
+trap 'rm -rf "$LOCK"; rm -f "$PULL_DEPLOY_COPY"' EXIT
+
+health() {
+  local i
+  for i in 1 2 3 4 5 6; do
+    if [ "$KIND" = laravel ]; then
+      curl -fsS --max-time 10 "$HEALTHCHECK_URL" 2>/dev/null | grep -q '"status":"ok"' && return 0
+    else
+      local asset
+      asset="$(grep -oE '/assets/[^"]+\.js' "$BASE_DIR/current/site/index.html" | head -1 || true)"
+      [ -n "$asset" ] || return 1   # page sans script : version invalide
+      curl -fsS --max-time 10 -H 'Cache-Control: no-cache' "$HEALTHCHECK_URL/?v=$(date +%s)" 2>/dev/null | grep -qF "$asset" \
+        && curl -fsS -o /dev/null --max-time 10 "$HEALTHCHECK_URL$asset" && return 0
+    fi
+    sleep 5
+  done
+  return 1
+}
+
+switch_to() { ln -sfn "$1" "$BASE_DIR/current.tmp" && mv -Tf "$BASE_DIR/current.tmp" "$BASE_DIR/current"; }
+
+if [ "$ACTION" = "--rollback" ]; then
+  prev="$(cat "$BASE_DIR/.previous" 2>/dev/null || true)"
+  [ -n "$prev" ] && [ -d "$prev" ] || fail "aucune version précédente disponible"
+  switch_to "$prev"; basename "$prev" > "$BASE_DIR/.deployed"
+  log "Retour manuel à $(basename "$prev")"; exit 0
+fi
+
+# 1. Récupération de la dernière version publiée (clone léger, lecture seule)
+if [ ! -d "$SOURCE_DIR/.git" ]; then
+  git clone -q --depth 1 --branch "$BRANCH" "$REPO_URL" "$SOURCE_DIR" || fail "clone impossible de $REPO_URL ($BRANCH)"
+fi
+git -C "$SOURCE_DIR" fetch -q --depth 1 origin "$BRANCH" || fail "lecture impossible de la branche $BRANCH"
+NEW="$(git -C "$SOURCE_DIR" rev-parse FETCH_HEAD)"
+CURRENT="$(cat "$BASE_DIR/.deployed" 2>/dev/null || true)"
+[ "$NEW" = "$CURRENT" ] && [ "$ACTION" != "--force" ] && exit 0
+
+REL="$BASE_DIR/releases/$NEW"
+log "Nouvelle version $NEW ($(git -C "$SOURCE_DIR" log -1 --format=%s FETCH_HEAD))"
+rm -rf "$REL" && mkdir -p "$REL"
+git -C "$SOURCE_DIR" archive FETCH_HEAD | tar -x -C "$REL" || fail "extraction de la version"
+
+# 2. Préparation selon le type d'application
+if [ "$KIND" = laravel ]; then
+  mkdir -p "$BASE_DIR/shared/storage/"{app/private,framework/cache/data,framework/sessions,framework/views,logs}
+  [ -f "$BASE_DIR/shared/.env" ] || fail "créer d'abord $BASE_DIR/shared/.env (voir le guide)"
+  rm -rf "$REL/storage"
+  ln -s "$BASE_DIR/shared/storage" "$REL/storage"
+  ln -s "$BASE_DIR/shared/.env" "$REL/.env"
+  # Valide le .env et la configuration AVANT toute bascule.
+  ( cd "$REL" && "$PHP_BIN" artisan config:cache >/dev/null && "$PHP_BIN" artisan about --only=environment >/dev/null ) \
+    || { rm -rf "$REL"; fail "configuration Laravel invalide, version non activée"; }
+else
+  [ -f "$REL/site/index.html" ] || { rm -rf "$REL"; fail "version sans site/index.html"; }
+fi
+
+# 3. Bascule atomique, puis vérification en ligne
+PREV="$(readlink "$BASE_DIR/current" 2>/dev/null || true)"
+switch_to "$REL"
+if health; then
+  [ -n "$PREV" ] && echo "$PREV" > "$BASE_DIR/.previous"
+  echo "$NEW" > "$BASE_DIR/.deployed"
+  log "En ligne : $NEW"
+else
+  if [ -n "$PREV" ] && [ -d "$PREV" ]; then switch_to "$PREV"; log "Retour automatique à $(basename "$PREV")"; fi
+  echo "$NEW" > "$BASE_DIR/.failed"
+  rm -rf "$REL"
+  fail "la vérification $HEALTHCHECK_URL n'a pas répondu correctement"
+fi
+
+# 4. Mise à jour du script lui-même et ménage
+git -C "$SOURCE_DIR" checkout -q --force FETCH_HEAD
+# On garde toujours la version active et la version de secours (.previous).
+KEEP_CURRENT="$(readlink -f "$BASE_DIR/current")"
+KEEP_PREVIOUS="$(readlink -f "$(cat "$BASE_DIR/.previous" 2>/dev/null || echo /nonexistent)" 2>/dev/null || true)"
+ls -1dt "$BASE_DIR"/releases/*/ 2>/dev/null | tail -n +"$((KEEP + 1))" | while read -r old; do
+  old="$(readlink -f "$old")"
+  [ "$old" = "$KEEP_CURRENT" ] || [ "$old" = "$KEEP_PREVIOUS" ] || rm -rf "$old"
+done
