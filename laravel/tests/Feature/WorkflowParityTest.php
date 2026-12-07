@@ -143,6 +143,16 @@ class WorkflowParityTest extends TestCase
         $this->assertArrayHasKey('notifications', json_decode(trim(explode('data: ', $body)[1]), true));
     }
 
+    public function test_rate_limit_answers_429_not_500(): void
+    {
+        config(['remontada.rate_limits.anonymous' => 2]);
+        $this->getJson('/api/v1/health')->assertOk();
+        $this->getJson('/api/v1/health')->assertOk();
+        $this->getJson('/api/v1/health')->assertStatus(429)->assertJsonPath('code', 'RATE_LIMITED');
+        // Une session authentifiée a son propre quota, plus large.
+        $this->as('DIRECTION')->getJson('/api/v1/auth/me')->assertOk();
+    }
+
     public function test_cookie_channel_rejects_foreign_origin_and_bearer_mismatch(): void
     {
         $token = app(JwtService::class)->createAccessToken($this->users['DIRECTION'], 'web_portal');

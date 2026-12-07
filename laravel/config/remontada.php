@@ -47,6 +47,12 @@ return [
         return (int) $m[1] * (strtolower($m[2]) === 'mb' ? 1024 * 1024 : 1024);
     })(),
 
+    // Requêtes par fenêtre de 15 minutes.
+    'rate_limits' => [
+        'session' => (int) env('API_RATE_LIMIT_SESSION', 1200),
+        'anonymous' => (int) env('API_RATE_LIMIT_ANONYMOUS', 300),
+    ],
+
     'rate_limit_disabled' => filter_var(env('API_RATE_LIMIT_DISABLED', env('DISABLE_RATE_LIMIT', false)), FILTER_VALIDATE_BOOL),
 
     'mfa' => [

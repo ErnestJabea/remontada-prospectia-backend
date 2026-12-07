@@ -40,7 +40,19 @@ class AppServiceProvider extends ServiceProvider
             : Limit::perMinutes(15, $max)->by($perSession ? $key($request) : 'ip:'.$request->ip())
                 ->response(fn (Request $r, array $headers) => ApiResponse::error(429, 'RATE_LIMITED', $message, $headers));
 
-        RateLimiter::for('api', $limit(200, 'Trop de requetes. Reessayez dans 15 minutes.', true));
+        // Le backoffice (application monopage) émet 6 à 10 requêtes par écran :
+        // une session authentifiée dispose donc d'un quota large ; les appels
+        // anonymes restent comptés par IP avec un quota serré.
+        RateLimiter::for('api', function (Request $request) use ($disabled, $key) {
+            if ($disabled) {
+                return Limit::none();
+            }
+            $authenticated = str_starts_with($key($request), 'session:');
+            $max = (int) config($authenticated ? 'remontada.rate_limits.session' : 'remontada.rate_limits.anonymous');
+
+            return Limit::perMinutes(15, $max)->by($key($request))
+                ->response(fn (Request $r, array $headers) => ApiResponse::error(429, 'RATE_LIMITED', 'Trop de requetes. Reessayez dans quelques minutes.', $headers));
+        });
         // Flux de notifications en mode « snapshot » : le client se reconnecte toutes les 5 à 20 s.
         RateLimiter::for('stream', $limit(400, 'Trop de reconnexions au flux de notifications.', true));
         RateLimiter::for('login', $limit(10, 'Trop de tentatives de connexion.'));

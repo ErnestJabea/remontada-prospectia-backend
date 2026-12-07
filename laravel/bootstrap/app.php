@@ -14,6 +14,7 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Foundation\Http\Middleware\ConvertEmptyStringsToNull;
 use Illuminate\Foundation\Http\Middleware\TrimStrings;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -57,6 +58,10 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(fn () => true);
 
         $exceptions->render(function (Throwable $e, Request $request) {
+            // Réponse déjà construite (ex. 429 du limiteur de débit) : la renvoyer telle quelle.
+            if ($e instanceof HttpResponseException) {
+                return $e->getResponse();
+            }
             if ($e instanceof ApiException) {
                 return ApiResponse::error($e->status, $e->errorCode, $e->getMessage());
             }
