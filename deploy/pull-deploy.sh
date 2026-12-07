@@ -43,6 +43,9 @@
 #            --check (vérifie la version active, y compris par l'adresse publique)
 # =============================================================================
 set -Eeuo pipefail
+# Droits prévisibles quel que soit le umask de la session (cron, SSH) : le code
+# reste privé, seul le dossier web est rendu lisible par Apache (voir plus bas).
+umask 027
 
 CONF="${1:?Chemin du fichier de configuration attendu}"
 ACTION="${2:-}"
@@ -168,6 +171,10 @@ MODE_LABEL=""; [ "$GO_LIVE" = yes ] || MODE_LABEL=" — mode préparation"
 log "Nouvelle version $NEW ($(git -C "$SOURCE_DIR" log -1 --format=%s FETCH_HEAD))$MODE_LABEL"
 rm -rf "$REL" && mkdir -p "$REL"
 git -C "$SOURCE_DIR" archive FETCH_HEAD | tar -x -C "$REL" || fail "extraction de la version"
+# Apache (autre utilisateur que le compte) doit traverser le chemin et lire le
+# dossier web ; le reste de la version (vendor, config, .env) reste privé.
+chmod go+x "$(dirname "$BASE_DIR")" "$BASE_DIR" "$BASE_DIR/releases" "$REL"
+chmod -R go+rX "$REL/$WEB_SUBDIR" 2>/dev/null || true
 
 # 2. Préparation selon le type d'application
 if [ "$KIND" = laravel ]; then
