@@ -136,15 +136,19 @@ class AuthController extends Controller
 
             return $this->err(401, 'Identifiants incorrects.');
         }
-        if ($user['blocked_until'] && strtotime($user['blocked_until']) > time()) {
+        $lockoutEnabled = ! config('remontada.login_lockout_disabled');
+
+        if ($lockoutEnabled && $user['blocked_until'] && strtotime($user['blocked_until']) > time()) {
             $this->logLogin($user['id'], $username, $clientType, 'BLOCKED', 'Compte temporairement bloque');
 
             return $this->err(403, 'Compte temporairement bloque.');
         }
         // password_verify accepte les empreintes bcryptjs ($2a$/$2b$).
         if (! password_verify($password, $user['password'])) {
-            $attempts = (int) $user['failed_login_attempts'] + 1;
-            DB::update('UPDATE users SET failed_login_attempts = ?, blocked_until = '.($attempts >= 5 ? 'DATE_ADD(NOW(), INTERVAL 30 MINUTE)' : 'NULL').' WHERE id = ?', [$attempts, $user['id']]);
+            if ($lockoutEnabled) {
+                $attempts = (int) $user['failed_login_attempts'] + 1;
+                DB::update('UPDATE users SET failed_login_attempts = ?, blocked_until = '.($attempts >= 5 ? 'DATE_ADD(NOW(), INTERVAL 30 MINUTE)' : 'NULL').' WHERE id = ?', [$attempts, $user['id']]);
+            }
             $this->logLogin($user['id'], $username, $clientType, 'FAILED', 'Mot de passe incorrect');
 
             return $this->err(401, 'Identifiants incorrects.');

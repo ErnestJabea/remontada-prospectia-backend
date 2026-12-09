@@ -54,6 +54,7 @@ return [
     ],
 
     'rate_limit_disabled' => filter_var(env('API_RATE_LIMIT_DISABLED', env('DISABLE_RATE_LIMIT', false)), FILTER_VALIDATE_BOOL),
+    'login_lockout_disabled' => filter_var(env('LOGIN_LOCKOUT_DISABLED', false), FILTER_VALIDATE_BOOL),
 
     'mfa' => [
         'ttl_seconds' => 600,
