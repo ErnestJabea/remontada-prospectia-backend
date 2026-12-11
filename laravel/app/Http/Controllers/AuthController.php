@@ -356,7 +356,14 @@ class AuthController extends Controller
         }
         $default = ['lang' => 'fr', 'theme' => 'light', 'notifications' => ['email' => true, 'push' => false], 'alerts' => ['lateRelance' => true, 'syncConflict' => true], 'sync' => ['auto' => true, 'frequency' => 15]];
 
-        return $this->ok(Rows::decode($row->settings, $default) ?? $default);
+        $stored = Rows::decode($row->settings, $default);
+
+        // Des paramètres enregistrés partiellement sont complétés avec les valeurs par défaut.
+        if (is_array($stored) && ! isset($stored['lang']) && in_array($stored['language'] ?? null, ['fr', 'en'], true)) {
+            $stored['lang'] = $stored['language'];
+        }
+
+        return $this->ok(is_array($stored) ? array_replace_recursive($default, $stored) : $default);
     }
 
     public function putSettings(Request $request): JsonResponse

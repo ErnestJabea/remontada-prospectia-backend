@@ -63,6 +63,17 @@ class UserController extends Controller
             WHERE u.role = 'COMMERCIAL' AND u.is_active = TRUE ORDER BY u.full_name")));
     }
 
+    /** Fiche de poste facultative ; si elle est fournie, elle doit exister (sinon 400 au lieu d'une erreur SQL 500). */
+    private function jobDescriptionExists(mixed $value): bool
+    {
+        if ($value === null || $value === '' || $value === 0 || $value === '0') {
+            return true;
+        }
+        $id = Input::positiveId($value);
+
+        return $id !== null && DB::selectOne('SELECT id FROM job_descriptions WHERE id = ?', [$id]) !== null;
+    }
+
     public function jobDescriptions(): JsonResponse
     {
         return $this->ok($this->rows(DB::select('SELECT id, title, description, role_category FROM job_descriptions ORDER BY role_category, title')));
@@ -99,6 +110,10 @@ class UserController extends Controller
             || ! Input::strongPassword($b['password'] ?? null) || ! in_array($role, self::ASSIGNABLE, true) || $email === false
             || ($role === 'COMMERCIAL' && (! $email || ! Input::num($b['base_city_id'] ?? null)))) {
             return $this->err(400, 'Donnees utilisateur invalides. Pour un commercial, un email valide et une ville de rattachement sont obligatoires. Le mot de passe doit contenir au moins 10 caracteres, avec majuscule, minuscule, chiffre et symbole.');
+        }
+
+        if (! $this->jobDescriptionExists($b['job_description_id'] ?? null)) {
+            return $this->err(400, 'Fiche de poste introuvable. Choisissez une fiche de poste existante.');
         }
 
         try {
@@ -145,6 +160,9 @@ class UserController extends Controller
         $role = $b['role'] ?? null;
         if (! Input::nonEmptyString($b['full_name'] ?? null, 100) || ! in_array($role, self::ASSIGNABLE, true) || ($role === 'COMMERCIAL' && ! Input::num($b['base_city_id'] ?? null))) {
             return $this->err(400, 'Donnees utilisateur invalides.');
+        }
+        if (! $this->jobDescriptionExists($b['job_description_id'] ?? null)) {
+            return $this->err(400, 'Fiche de poste introuvable. Choisissez une fiche de poste existante.');
         }
         $city = MissionTravel::validateBaseCity($b['base_city_id'] ?? null, $role === 'COMMERCIAL');
         $isActive = ($b['is_active'] ?? null) !== false;
