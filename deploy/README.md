@@ -100,6 +100,22 @@ ssh -T github-remontada-bo   # après l'étape 1.3 : « Hi ErnestJabea/remontada
 
 **2.3 Configuration** — en **préparation** (`GO_LIVE=no`). `release/staging` = recette, `release/production` = production.
 
+**Blocage des comptes pendant la recette :** le script suspend temporairement le
+blocage après plusieurs mots de passe incorrects pour `release/staging`, lors de
+`config:cache`, même si le `.env` partagé utilise `APP_ENV=production`.
+Le mot de passe, les comptes inactifs, la MFA et les limites de requêtes restent
+vérifiés. Le `.env` partagé n'est pas modifié. Pour réactiver le blocage en recette,
+ajouter `STAGING_LOGIN_LOCKOUT_DISABLED=false` dans `api.conf` et redéployer avec
+`--force`. Les autres branches conservent la valeur de `LOGIN_LOCKOUT_DISABLED`
+du serveur (blocage actif par défaut).
+
+Le script se met à jour à la fin d'un déploiement : après la première installation
+de cette correction par l'ancien script, relancer le script mis à jour avec
+`--force` pour appliquer la suspension à la même release. Une reconstruction
+manuelle du cache sans le script utilise à nouveau le `.env` partagé. Pour une
+suspension persistante même dans ce cas, définir `LOGIN_LOCKOUT_DISABLED=true`
+dans ce `.env`, puis exécuter `php artisan config:cache` dans la version active.
+
 ```bash
 mkdir -p ~/remontada/conf ~/remontada/src ~/remontada/data/uploads ~/remontada/legacy
 cat > ~/remontada/conf/api.conf <<'EOF'
