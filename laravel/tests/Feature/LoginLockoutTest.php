@@ -127,7 +127,7 @@ class LoginLockoutTest extends TestCase
         $this->artisan('remontada:unlock-account', ['username' => $target['username']])->assertSuccessful();
         $this->assertDatabaseHas('users', ['id' => $target['id'], 'failed_login_attempts' => 0, 'blocked_until' => null, 'password' => $hash]);
         $this->assertDatabaseHas('users', ['id' => $other['id'], 'failed_login_attempts' => 5]);
-        $this->assertDatabaseHas('crm_audit_logs', ['user_id' => $target['id'], 'action_type' => 'ACCOUNT_UNLOCK_CLI']);
+        $this->assertDatabaseHas('crm_audit_logs', ['user_id' => $target['id'], 'action_type' => 'ACCOUNT_UNLOCK_CLI', 'ip_address' => '127.0.0.1']);
     }
 
     public function test_unlock_command_refuses_inactive_or_missing_accounts(): void

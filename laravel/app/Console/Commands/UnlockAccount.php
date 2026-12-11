@@ -30,6 +30,8 @@ class UnlockAccount extends Command
                 'user_id' => $user->id,
                 'action_type' => 'ACCOUNT_UNLOCK_CLI',
                 'module_name' => 'auth',
+                // Exécution locale Artisan, sans adresse de client HTTP.
+                'ip_address' => '127.0.0.1',
                 'old_value' => json_encode(['failed_login_attempts' => $user->failed_login_attempts, 'blocked_until' => $user->blocked_until]),
                 'new_value' => json_encode(['failed_login_attempts' => 0, 'blocked_until' => null, 'source' => 'artisan', 'subject_user_id' => $user->id]),
             ]);
