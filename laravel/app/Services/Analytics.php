@@ -74,6 +74,10 @@ class Analytics
             return strtotime($v.' 00:00:00 UTC');
         };
         $end = isset($query['end']) ? $parse($query['end']) : $parse(gmdate('Y-m-d'));
+        // F07 : le monitoring décrit l'activité passée ; la fin ne peut pas dépasser aujourd'hui (heure du Cameroun).
+        if ($end > $parse(gmdate('Y-m-d', time() + 3600))) {
+            throw ApiException::make(400, 'La fin de période ne peut pas être dans le futur.');
+        }
         $start = isset($query['start']) ? $parse($query['start']) : $end - 29 * 86400;
         $days = (int) round(($end - $start) / 86400) + 1;
         if ($days < 1 || $days > 366) {

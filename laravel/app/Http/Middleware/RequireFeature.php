@@ -27,6 +27,22 @@ class RequireFeature
         $isCreate = $method === 'POST' && ($relative === '/' || $relative === '/proposals' || str_starts_with($relative, '/generate') || preg_match('#^/(domains|kpis)/?$#', $relative));
         $operation = in_array($method, ['GET', 'HEAD'], true) ? 'can_view' : ($method === 'DELETE' ? 'can_delete' : ($isCreate ? 'can_create' : 'can_update'));
 
+        // F09 : lire les listes de sélection (régions, villes, types…) n'est pas administrer les référentiels.
+        // Toute personne qui travaille sur un module CRM peut les lire ; l'écriture reste réservée.
+        $referentialLookup = $defaultFeature === 'referentials' && in_array($method, ['GET', 'HEAD'], true);
+        // F05 : chacun peut relire son propre profil sans accès à l'annuaire des utilisateurs.
+        $ownProfile = $defaultFeature === 'users' && in_array($method, ['GET', 'HEAD'], true) && $relative === '/'.$user['id'];
+        if ($referentialLookup || $ownProfile) {
+            if ($referentialLookup && ! $this->canViewAny($user, ['referentials', 'institutions', 'missions', 'opportunities', 'objectives', 'reports'])) {
+                FeatureAccess::assertFeature($user, 'referentials', 'can_view');
+            }
+            $permission = FeatureAccess::permissionFor($user, $feature);
+            $user['restrictFeatureScope'] = $permission !== null && empty($permission['can_view_all']);
+            $request->attributes->set('user', $user);
+
+            return $next($request);
+        }
+
         $objectiveLookup = $defaultFeature === 'objectives' && in_array($method, ['GET', 'HEAD'], true) && preg_match('#^/(domains|kpis)/?$#', $relative);
         if ($objectiveLookup) {
             try {
@@ -53,5 +69,19 @@ class RequireFeature
         }
 
         return $next($request);
+    }
+
+    private function canViewAny(array $user, array $features): bool
+    {
+        foreach ($features as $f) {
+            try {
+                FeatureAccess::assertFeature($user, $f, 'can_view');
+
+                return true;
+            } catch (ApiException) {
+            }
+        }
+
+        return false;
     }
 }

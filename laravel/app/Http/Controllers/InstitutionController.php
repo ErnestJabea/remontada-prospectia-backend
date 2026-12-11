@@ -32,7 +32,16 @@ class InstitutionController extends Controller
     private function invalid(array $b): bool
     {
         return ! Input::nonEmptyString($b['name'] ?? null, 200) || ! in_array($b['type'] ?? null, self::TYPES, true)
-            || ! Input::num($b['region_id'] ?? null) || ! Input::num($b['department_id'] ?? null) || ! Input::num($b['city_id'] ?? null);
+            || ! Input::num($b['region_id'] ?? null) || ! Input::num($b['department_id'] ?? null) || ! Input::num($b['city_id'] ?? null)
+            || ! $this->coherentGeography($b);
+    }
+
+    /** La ville doit appartenir au département, et le département à la région. */
+    private function coherentGeography(array $b): bool
+    {
+        return (bool) DB::selectOne('SELECT c.id FROM crm_ref_cities c JOIN crm_ref_departments d ON d.id = c.department_id WHERE c.id = ? AND d.id = ? AND d.region_id = ?', [
+            (int) $b['city_id'], (int) $b['department_id'], (int) $b['region_id'],
+        ]);
     }
 
     private function values(array $b): array

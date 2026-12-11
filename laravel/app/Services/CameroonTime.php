@@ -23,6 +23,17 @@ class CameroonTime
         return $date->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
     }
 
+    /** Comme parseDeadline, mais refuse une échéance déjà passée (aucun rappel ne partirait). */
+    public static function parseFutureDeadline(mixed $value): string
+    {
+        $utc = self::parseDeadline($value);
+        if ($utc <= gmdate('Y-m-d H:i:s')) {
+            throw ApiException::make(400, 'La date de relance doit être dans le futur.');
+        }
+
+        return $utc;
+    }
+
     public static function formatDeadline(string $utc): string
     {
         return (new DateTimeImmutable($utc, new DateTimeZone('UTC')))->setTimezone(new DateTimeZone('Africa/Douala'))->format('d/m/Y H:i');

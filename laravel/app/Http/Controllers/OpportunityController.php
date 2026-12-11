@@ -122,6 +122,12 @@ class OpportunityController extends Controller
         }
         $u = $this->user();
         $assigned = $this->isManager() ? (Input::positiveId($b['assigned_to'] ?? null)) : $u['id'];
+        if (! DB::selectOne('SELECT id FROM crm_institutions WHERE id = ?', [(int) $b['institution_id']])) {
+            return $this->err(400, 'Institution introuvable.');
+        }
+        if ($this->isManager()) {
+            Flow::assertAssignableUser($assigned);
+        }
 
         return DB::transaction(function () use ($b, $u, $assigned) {
             // Correctif : code aléatoire cryptographique (Node utilisait Math.random).
@@ -156,8 +162,26 @@ class OpportunityController extends Controller
         if ($this->user()['role'] === 'COMMERCIAL' && ! in_array($opp['status'], ['DETECTED', 'TO_CORRECT'], true)) {
             return $this->err(400, 'Vous ne pouvez pas modifier une opportunité déjà soumise ou validée.');
         }
-        $assigned = $this->isManager() ? Input::positiveId($b['assigned_to'] ?? null) : $opp['assigned_to'];
-        DB::update('UPDATE crm_opportunities SET title = ?, need_description = ?, estimated_amount = ?, priority = ?, assigned_to = ? WHERE id = ?', [trim($b['title']), trim($b['need_description']), (float) $b['estimated_amount'], $priority, $assigned, $id]);
+        // Un champ absent conserve le responsable actuel (avant : il était remis à vide).
+        $current = $opp['assigned_to'] !== null ? (int) $opp['assigned_to'] : null;
+        $assigned = $current;
+        if ($this->isManager() && array_key_exists('assigned_to', $b)) {
+            $assigned = Input::positiveId($b['assigned_to']);
+            if ($assigned !== $current) {
+                // F04 : le changement de responsable exige le droit de réaffectation, quelle que soit la route.
+                FeatureAccess::assertFeature($this->user(), 'opportunities', 'can_reorganize');
+                Flow::assertAssignableUser($assigned);
+            }
+        }
+
+        DB::transaction(function () use ($b, $id, $priority, $assigned, $current) {
+            DB::update('UPDATE crm_opportunities SET title = ?, need_description = ?, estimated_amount = ?, priority = ?, assigned_to = ? WHERE id = ?', [trim($b['title']), trim($b['need_description']), (float) $b['estimated_amount'], $priority, $assigned, $id]);
+            if ($assigned !== $current) {
+                // F03 : les actions et relances suivent le nouveau responsable.
+                Flow::transferActions($id, $current, $assigned ?? $this->user()['id']);
+                Flow::logHistory($id, null, Flow::get($id)['status'], 'Réaffecter', 'Responsable : '.($current ?? 'aucun').' → '.($assigned ?? 'aucun'), $this->user()['id']);
+            }
+        });
 
         return $this->ok(['message' => 'Opportunité mise à jour.']);
     }
@@ -230,6 +254,9 @@ class OpportunityController extends Controller
                 ?? throw ApiException::make(404, 'Action introuvable.');
             $deadline = array_key_exists('due_at_cameroon', $b) ? CameroonTime::parseDeadline($b['due_at_cameroon']) : $a->deadline;
             $changed = $deadline !== $a->deadline;
+            if ($changed) {
+                $deadline = CameroonTime::parseFutureDeadline($b['due_at_cameroon']);
+            }
             if ($changed) {
                 DB::update('UPDATE crm_opportunity_actions SET due_at_utc=?,due_date=? WHERE id=?', [$deadline, substr($b['due_at_cameroon'], 0, 10), $a->id]);
             }

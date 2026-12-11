@@ -217,6 +217,9 @@ class SyncController extends Controller
         if (! $region || ! $department || ! $city) {
             throw ApiException::make(400, 'La région, le département et la ville du prospect sont obligatoires.');
         }
+        if (! DB::selectOne('SELECT c.id FROM crm_ref_cities c JOIN crm_ref_departments d ON d.id = c.department_id WHERE c.id = ? AND d.id = ? AND d.region_id = ?', [$city, $department, $region])) {
+            throw ApiException::make(400, 'La ville, le département et la région du prospect ne correspondent pas.');
+        }
         $type = in_array($p['type'] ?? null, InstitutionController::TYPES, true) ? $p['type'] : 'PROSPECT';
         DB::insert('INSERT INTO crm_institutions (name, type, tax_id, address, region_id, department_id, city_id, phone, email, website, notes, is_active, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?)', [
             mb_substr($name, 0, 200), $type, ($p['tax_id'] ?? null) ?: null, ($p['address'] ?? null) ?: null, $region, $department, $city, ($p['phone'] ?? null) ?: null, ($p['email'] ?? null) ?: null,
@@ -267,7 +270,8 @@ class SyncController extends Controller
         if ($title === '' || empty($p['scheduled_date'])) {
             throw ApiException::make(400, 'Le titre et la date prévue de la mission sont obligatoires.');
         }
-        if (! DB::selectOne('SELECT id FROM crm_objectives WHERE id = ? AND (created_by = ? OR responsible_id = ?) LIMIT 1', [$objectiveId, $u['id'], $u['id']])) {
+        // Même règle qu'en ligne (POST /missions) : objectif créé, piloté ou dont une part est affectée au commercial.
+        if (! FeatureAccess::canLinkRecord($u, 'objectives', $objectiveId)) {
             throw ApiException::make(403, 'Objectif rattaché non autorisé.');
         }
         $raw = is_array($p['targets'] ?? null) ? array_map(fn ($t) => (is_array($t) ? $t : []) + ['institution_id' => null], $p['targets']) : null;

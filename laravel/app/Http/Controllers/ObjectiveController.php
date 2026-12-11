@@ -19,6 +19,11 @@ class ObjectiveController extends Controller
 
     private const AFFECTATION_TYPES = ['COMMERCIAL', 'TEAM', 'REGION', 'DEPARTMENT'];
 
+    /** Statuts où l'objectif est actif et mesurable. */
+    private const MEASURABLE = ['VALIDATED', 'ASSIGNED', 'IN_PROGRESS'];
+
+    private const FROZEN = ['CLOSED', 'CANCELLED'];
+
     private const RATING_RATES = ['NOT_ACHIEVED' => 0, 'UNDER_EXPECTATIONS' => 50, 'ACHIEVED' => 100, 'EXCEEDED' => 120];
 
     private const FIELD_ORIGIN = "CASE WHEN EXISTS (SELECT 1 FROM objectif_historiques origin WHERE origin.objective_id=o.id AND origin.action='CREATE_PROPOSAL') THEN 'FIELD' ELSE 'BACKOFFICE' END AS creation_source";
@@ -188,8 +193,8 @@ class ObjectiveController extends Controller
     private function evaluate(int $id, int $userId): void
     {
         $o = DB::selectOne('SELECT * FROM crm_objectives WHERE id = ?', [$id]);
-        if (! $o) {
-            return;
+        if (! $o || in_array($o->status, self::FROZEN, true)) {
+            return; // F01 : un objectif clôturé ou annulé garde ses résultats archivés.
         }
         if ($o->objective_nature === 'QUALITATIVE') {
             throw ApiException::make(400, 'Un objectif qualitatif doit être évalué par une appréciation documentée.');
@@ -664,6 +669,10 @@ class ObjectiveController extends Controller
                 return ['type' => $type, 'target_id' => null, 'target_name' => $name, 'value_allocated' => (float) $value];
             }, $affectations);
             $this->assertActiveCommercials($commercials, 'Chaque bénéficiaire commercial');
+            $total = array_sum(array_column($rows, 'value_allocated'));
+            if ($o->target_value !== null && (float) $o->target_value > 0 && $total > (float) $o->target_value + 1e-9) {
+                return $this->err(400, 'La somme des parts allouées ('.($total + 0).') dépasse la cible de l’objectif ('.((float) $o->target_value + 0).').');
+            }
             DB::delete('DELETE FROM objectif_affectations WHERE objective_id = ?', [$id]);
             foreach ($rows as $a) {
                 DB::insert('INSERT INTO objectif_affectations (objective_id, type, target_id, target_name, value_allocated) VALUES (?, ?, ?, ?, ?)', [$id, $a['type'], $a['target_id'], $a['target_name'], $a['value_allocated']]);
@@ -680,12 +689,15 @@ class ObjectiveController extends Controller
 
     public function evaluateAction(int $id): JsonResponse
     {
-        $o = DB::selectOne('SELECT id, responsible_id FROM crm_objectives WHERE id = ?', [$id]);
+        $o = DB::selectOne('SELECT id, responsible_id, status FROM crm_objectives WHERE id = ?', [$id]);
         if (! $o) {
             return $this->err(404, 'Objectif introuvable.');
         }
         if (! $this->isManager() && (int) $o->responsible_id !== $this->user()['id']) {
             return $this->err(403, 'Acces refuse.');
+        }
+        if (! in_array($o->status, self::MEASURABLE, true)) {
+            return $this->err(409, "L'objectif n'est pas évaluable dans son statut actuel ({$o->status}).");
         }
         DB::transaction(fn () => $this->evaluate($id, $this->user()['id']));
 
@@ -704,6 +716,9 @@ class ObjectiveController extends Controller
             $o = DB::selectOne('SELECT o.*, k.calculation_source, k.type AS kpi_type FROM crm_objectives o JOIN kpis k ON o.kpi_id = k.id WHERE o.id = ? FOR UPDATE', [$id]);
             if (! $o) {
                 return $this->err(404, 'Objectif introuvable.');
+            }
+            if (! in_array($o->status, self::MEASURABLE, true)) {
+                return $this->err(409, "Résultat non modifiable : l'objectif est au statut {$o->status}.");
             }
             if ($o->calculation_source !== 'MANUAL') {
                 return $this->err(400, 'La saisie manuelle est réservée exclusivement aux KPIs de type MANUAL.');
@@ -737,6 +752,9 @@ class ObjectiveController extends Controller
             $o = DB::selectOne('SELECT * FROM crm_objectives WHERE id = ? FOR UPDATE', [$id]);
             if (! $o) {
                 return $this->err(404, 'Objectif introuvable.');
+            }
+            if (! in_array($o->status, self::MEASURABLE, true)) {
+                return $this->err(409, "Seul un objectif validé, affecté ou en cours peut être clôturé (statut actuel : {$o->status}).");
             }
             DB::update("UPDATE crm_objectives SET status = 'CLOSED' WHERE id = ?", [$id]);
             $this->history($id, 'CLOSE', $o->status, 'CLOSED', "Clôture de l'objectif");
