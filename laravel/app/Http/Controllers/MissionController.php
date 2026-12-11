@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\ApiException;
 use App\Services\FeatureAccess;
 use App\Services\MissionTargets;
 use App\Services\MissionTravel;
@@ -25,15 +26,23 @@ class MissionController extends Controller
 
     public const VALID_ORDER = ['VALIDATED', 'PLANNED', 'POSTPONED', 'IN_PROGRESS', 'COMPLETED', 'CLOSED'];
 
+    /*
+     * PUT /missions/{id}/status ne porte que les changements sans effet métier.
+     * Validation Gate 1 (référence + jeton QR), démarrage (pointage), fin (brouillon de rapport)
+     * et clôture passent obligatoirement par POST /missions/{id}/actions.
+     */
     private const TRANSITIONS = [
-        'DRAFT' => ['SUBMITTED', 'CANCELLED'], 'SUBMITTED' => ['IN_VALIDATION', 'REJECTED', 'CANCELLED'], 'IN_VALIDATION' => ['VALIDATED', 'REJECTED'],
-        'VALIDATED' => ['PLANNED', 'CANCELLED'], 'PLANNED' => ['IN_PROGRESS', 'POSTPONED', 'CANCELLED'], 'POSTPONED' => ['PLANNED', 'CANCELLED'],
-        'IN_PROGRESS' => ['COMPLETED', 'POSTPONED', 'CANCELLED'], 'COMPLETED' => ['CLOSED'], 'REJECTED' => ['DRAFT'], 'CLOSED' => [], 'CANCELLED' => [],
+        'DRAFT' => ['SUBMITTED', 'CANCELLED'], 'SUBMITTED' => ['IN_VALIDATION', 'REJECTED', 'CANCELLED'], 'IN_VALIDATION' => ['REJECTED', 'CANCELLED'],
+        'VALIDATED' => ['CANCELLED'], 'PLANNED' => ['POSTPONED', 'CANCELLED'], 'POSTPONED' => ['CANCELLED'],
+        'IN_PROGRESS' => ['POSTPONED', 'CANCELLED'], 'COMPLETED' => [], 'REJECTED' => ['DRAFT'], 'CLOSED' => [], 'CANCELLED' => [],
     ];
 
     private const COMMERCIAL_TRANSITIONS = [
-        'DRAFT' => ['SUBMITTED', 'CANCELLED'], 'REJECTED' => ['DRAFT'], 'PLANNED' => ['IN_PROGRESS', 'POSTPONED'], 'POSTPONED' => ['IN_PROGRESS'], 'IN_PROGRESS' => ['COMPLETED', 'POSTPONED'],
+        'DRAFT' => ['SUBMITTED', 'CANCELLED'], 'REJECTED' => ['DRAFT'], 'PLANNED' => ['POSTPONED'], 'IN_PROGRESS' => ['POSTPONED'],
     ];
+
+    /** Statuts cibles réservés aux actions dédiées. */
+    private const ACTION_ONLY = ['VALIDATED' => 'VALIDATE_GATE1', 'PLANNED' => 'VALIDATE_GATE1', 'IN_PROGRESS' => 'START', 'COMPLETED' => 'COMPLETE', 'CLOSED' => 'CLOSE'];
 
     private const SELECT = 'SELECT m.*, o.title AS objective_title, i.name AS institution_name, u.full_name AS primary_commercial_name, r.name AS region_name,
         r.name_en AS region_name_en, d.name AS department_name, d.name_en AS department_name_en, c.name AS city_name, c.name_en AS city_name_en,
@@ -166,7 +175,36 @@ class MissionController extends Controller
             return $this->err(403, 'Objectif inaccessible.');
         }
 
+        return $this->ok($this->createMission($b, (int) $primaryId) + ['message' => 'Mission creee.'], 201);
+    }
+
+    /** La date prévue doit être valide, non passée et comprise dans la période de l'objectif. */
+    public static function assertSchedule(mixed $date, int $objectiveId): string
+    {
+        $d = is_string($date) ? \DateTimeImmutable::createFromFormat('!Y-m-d', substr($date, 0, 10)) : false;
+        if (! $d || $d->format('Y-m-d') !== substr((string) $date, 0, 10)) {
+            throw ApiException::make(400, 'Date prévue de la mission invalide.');
+        }
+        $day = $d->format('Y-m-d');
+        if ($day < gmdate('Y-m-d', time() + 3600)) {
+            throw ApiException::make(400, 'La date prévue de la mission est déjà passée.');
+        }
+        $o = DB::selectOne('SELECT start_date, end_date FROM crm_objectives WHERE id = ?', [$objectiveId]);
+        if ($o && (($o->start_date && $day < substr((string) $o->start_date, 0, 10)) || ($o->end_date && $day > substr((string) $o->end_date, 0, 10)))) {
+            throw ApiException::make(400, 'La date prévue doit être comprise dans la période de l’objectif.');
+        }
+
+        return $day;
+    }
+
+    /**
+     * Création unique d'une mission (route normale et mission de suivi d'opportunité, F06) :
+     * mêmes contrôles de date, de cibles, de déplacement et d'associés.
+     */
+    public function createMission(array $b, int $primaryId): array
+    {
         return DB::transaction(function () use ($b, $primaryId) {
+            $b['scheduled_date'] = self::assertSchedule($b['scheduled_date'] ?? null, (int) $b['objective_id']);
             $targets = MissionTargets::normalize($b['targets'] ?? null, $b);
             $p = $targets[0];
             $travel = MissionTravel::resolve($primaryId, array_column($targets, 'city_id'), $b);
@@ -181,11 +219,17 @@ class MissionController extends Controller
             MissionTargets::upsert($id, $targets);
             if ($this->isManager() && is_array($b['associates'] ?? null)) {
                 foreach (array_unique(array_filter(array_map('intval', $b['associates']))) as $uid) {
+                    if ($uid === $primaryId) {
+                        continue;
+                    }
+                    if (! DB::selectOne("SELECT id FROM users WHERE id = ? AND role = 'COMMERCIAL' AND is_active = 1", [$uid])) {
+                        throw ApiException::make(400, "Associé #{$uid} introuvable, inactif ou non commercial.");
+                    }
                     DB::insert('INSERT IGNORE INTO crm_mission_associates (mission_id, user_id) VALUES (?, ?)', [$id, $uid]);
                 }
             }
 
-            return $this->ok(['id' => $id, 'travel_scope' => $travel['travel_scope'], 'targets' => $targets, 'message' => 'Mission creee.'], 201);
+            return ['id' => $id, 'travel_scope' => $travel['travel_scope'], 'targets' => $targets];
         });
     }
 
@@ -207,6 +251,9 @@ class MissionController extends Controller
         }
 
         return DB::transaction(function () use ($b, $id, $m) {
+            if (substr((string) $b['scheduled_date'], 0, 10) !== substr((string) $m['scheduled_date'], 0, 10)) {
+                $b['scheduled_date'] = self::assertSchedule($b['scheduled_date'], (int) $m['objective_id']);
+            }
             $targets = MissionTargets::normalize($b['targets'] ?? null, $b);
             $p = $targets[0];
             $travel = MissionTravel::resolve($m['primary_commercial_id'], array_column($targets, 'city_id'), $b);
@@ -244,6 +291,9 @@ class MissionController extends Controller
                 return $this->ok(['message' => 'Statut inchange.']);
             }
             $map = $this->isManager() ? self::TRANSITIONS : self::COMMERCIAL_TRANSITIONS;
+            if (isset(self::ACTION_ONLY[$status])) {
+                return $this->err(409, "Ce changement de statut passe par l'action ".self::ACTION_ONLY[$status].' (POST /missions/'.$id.'/actions).');
+            }
             if (! in_array($status, $map[$m['status']] ?? [], true)) {
                 return $this->err(409, "Transition interdite : {$m['status']} vers {$status}.");
             }
@@ -379,7 +429,9 @@ class MissionController extends Controller
                     if (! $canWrite) {
                         return $this->err(403, 'Acces refuse.');
                     }
-                    if (in_array($m['status'], ['CLOSED', 'CANCELLED'], true)) {
+                    // Une mission terminée (rapport en cours), clôturée ou annulée ne s'annule plus ;
+                    // une mission en cours ne peut être annulée que par le management.
+                    if (in_array($m['status'], ['COMPLETED', 'CLOSED', 'CANCELLED'], true) || ($m['status'] === 'IN_PROGRESS' && ! $manager)) {
                         return $this->err(409, 'Cette mission ne peut plus etre annulee.');
                     }
                     DB::update("UPDATE crm_missions SET status = 'CANCELLED', rejection_reason = ? WHERE id = ?", [$reason ?: null, $id]);

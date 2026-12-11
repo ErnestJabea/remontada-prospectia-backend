@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Exceptions\ApiException;
+use App\Http\Controllers\MissionController;
+use App\Support\Input;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -23,6 +25,49 @@ class OpportunityWorkflow
     public static function canAccess(array $opp, array $user): bool
     {
         return FeatureAccess::isManager($user) || (int) $opp['assigned_to'] === $user['id'];
+    }
+
+    /** Responsable d'opportunité : null (non affecté) ou un compte actif existant. */
+    public static function assertAssignableUser(?int $userId): void
+    {
+        if ($userId !== null && ! DB::selectOne('SELECT id FROM users WHERE id = ? AND is_active = 1', [$userId])) {
+            throw ApiException::make(400, 'Responsable introuvable ou inactif.');
+        }
+    }
+
+    /**
+     * F02 : une action ne peut être confiée qu'à quelqu'un qui peut ouvrir le dossier :
+     * le responsable de l'opportunité ou un membre actif du management.
+     */
+    public static function actionAssignee(array $opp, mixed $requested, int $fallback): int
+    {
+        $id = Input::positiveId($requested);
+        $owner = $opp['assigned_to'] !== null ? (int) $opp['assigned_to'] : null;
+        if ($id === null) {
+            return $owner ?? $fallback;
+        }
+        if ($id === $owner) {
+            return $id;
+        }
+        $u = DB::selectOne('SELECT id, role, is_active FROM users WHERE id = ?', [$id]);
+        if (! $u || ! $u->is_active) {
+            throw ApiException::make(400, 'Responsable de l’action introuvable ou inactif.');
+        }
+        if (! in_array($u->role, FeatureAccess::MANAGERS, true)) {
+            throw ApiException::make(400, 'Une action ne peut être confiée qu’au responsable de l’opportunité ou au management.');
+        }
+
+        return $id;
+    }
+
+    /** F03 : à la réaffectation, les actions ouvertes de l'ancien responsable passent au nouveau et leurs rappels sont replanifiés. */
+    public static function transferActions(int $oppId, ?int $from, int $to): void
+    {
+        $ids = DB::select("SELECT id FROM crm_opportunity_actions WHERE opportunity_id = ? AND status IN ('PENDING','IN_PROGRESS') AND (assigned_to IS NULL OR assigned_to = ?) FOR UPDATE", [$oppId, $from ?? 0]);
+        foreach ($ids as $a) {
+            DB::update('UPDATE crm_opportunity_actions SET assigned_to = ? WHERE id = ?', [$to, $a->id]);
+            FollowupReminders::planActionReminders((int) $a->id);
+        }
     }
 
     public static function logHistory(int $id, ?string $old, string $new, string $action, ?string $comment, int $userId): void
@@ -161,9 +206,9 @@ class OpportunityWorkflow
                 if (! is_array($a) || trim((string) ($a['title'] ?? '')) === '' || empty($a['action_type'])) {
                     throw ApiException::make(400, "Chaque action doit avoir un titre et un type d'action.");
                 }
-                $deadline = $a['action_type'] === 'relance' ? CameroonTime::parseDeadline($a['due_at_cameroon'] ?? null) : null;
+                $deadline = $a['action_type'] === 'relance' ? CameroonTime::parseFutureDeadline($a['due_at_cameroon'] ?? null) : null;
                 DB::insert("INSERT INTO crm_opportunity_actions (opportunity_id, title, description, action_type, assigned_to, due_date, due_at_utc, status, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)", [
-                    $o['id'], trim($a['title']), ($a['description'] ?? null) ?: null, $a['action_type'], ($a['assigned_to'] ?? null) ?: ($o['assigned_to'] ?: $user['id']),
+                    $o['id'], trim($a['title']), ($a['description'] ?? null) ?: null, $a['action_type'], self::actionAssignee($o, $a['assigned_to'] ?? null, $user['id']),
                     $deadline ? substr($a['due_at_cameroon'], 0, 10) : (($a['due_date'] ?? null) ?: null), $deadline, $user['id'],
                 ]);
                 FollowupReminders::planActionReminders((int) DB::getPdo()->lastInsertId());
@@ -250,24 +295,27 @@ class OpportunityWorkflow
 
     public static function createFollowUpMission(int $id, array $user, array $d): array
     {
-        if (empty($d['objective_id']) || trim((string) ($d['title'] ?? '')) === '' || empty($d['scheduled_date']) || empty($d['primary_commercial_id'])) {
+        $manager = FeatureAccess::isManager($user);
+        if (! Input::positiveId($d['objective_id'] ?? null) || trim((string) ($d['title'] ?? '')) === '' || mb_strlen(trim((string) $d['title'])) > 150
+            || empty($d['scheduled_date']) || ($manager && ! Input::positiveId($d['primary_commercial_id'] ?? null))) {
             throw ApiException::make(400, 'Champs de mission requis manquants.');
         }
         if (! FeatureAccess::canLinkRecord($user, 'objectives', $d['objective_id'])) {
             throw ApiException::make(403, 'Objectif inaccessible.');
         }
-        // Correctif : un commercial ne peut affecter la mission qu'à lui-même.
-        $commercialId = FeatureAccess::isManager($user) ? (int) $d['primary_commercial_id'] : $user['id'];
+        // Un commercial ne peut affecter la mission qu'à lui-même.
+        $commercialId = $manager ? (int) $d['primary_commercial_id'] : $user['id'];
 
         return self::run($id, $user, false, function ($o) use ($user, $d, $commercialId) {
-            // Correctif : la géographie vient de l'institution (Node retombait sur l'identifiant 1).
-            $inst = DB::selectOne('SELECT region_id, department_id, city_id FROM crm_institutions WHERE id = ?', [$o['institution_id']]);
-            $pick = fn ($k) => ((int) ($d[$k] ?? 0)) ?: (int) ($inst->{$k} ?? 0) ?: throw ApiException::make(422, "La localisation de l'institution est incomplète.");
-            DB::insert("INSERT INTO crm_missions (objective_id, institution_id, title, description, scheduled_date, duration_hours, primary_commercial_id, region_id, department_id, city_id, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT')", [
-                $d['objective_id'], $o['institution_id'], trim($d['title']), ($d['description'] ?? null) ?: null, $d['scheduled_date'], ($d['duration_hours'] ?? null) ?: 2, $commercialId,
-                $pick('region_id'), $pick('department_id'), $pick('city_id'),
-            ]);
-            $missionId = (int) DB::getPdo()->lastInsertId();
+            if (in_array($o['status'], ['WON', 'LOST', 'ARCHIVED', 'REJECTED'], true)) {
+                throw ApiException::make(409, "Impossible de planifier un suivi sur une opportunité au statut '{$o['status']}'.");
+            }
+            // F06 : même création que POST /missions (date, cible, déplacement, contrôles du commercial).
+            $payload = ['objective_id' => (int) $d['objective_id'], 'title' => trim($d['title']), 'mission_type' => ($d['mission_type'] ?? null) ?: 'SUIVI',
+                'targets' => [['institution_id' => (int) $o['institution_id'], 'priority' => ($d['priority'] ?? null) ?: ($o['priority'] ?: 'MEDIUM')]]] + $d;
+            unset($payload['associates']);
+            $created = app(MissionController::class)->createMission($payload, $commercialId);
+            $missionId = (int) $created['id'];
             DB::insert("INSERT INTO crm_opportunity_mission_links (opportunity_id, mission_id, link_type) VALUES (?, ?, 'follow_up')", [$o['id'], $missionId]);
             self::logHistory((int) $o['id'], $o['status'], $o['status'], 'Créer mission de suivi', 'Mission de suivi créée : "'.trim($d['title'])."\" (ID: {$missionId})", $user['id']);
             Notifier::notifyUser($commercialId, 'Nouvelle mission de suivi', 'Vous avez été affecté à une mission de suivi terrain : "'.trim($d['title'])."\" liée à l'opportunité \"{$o['title']}\".", 'MISSION_ASSIGNED', $missionId);
