@@ -212,4 +212,20 @@ class RecetteRegressionTest extends TestCase
         $this->as('DIR')->getJson('/api/v1/analytics/missions?end=2999-01-01')->assertStatus(400);
         // Le calcul normal (période passée) est couvert par la recette HTTP : il change le niveau d'isolation, incompatible avec DatabaseTransactions.
     }
+
+    public function test_unknown_job_description_answers_400_not_500(): void
+    {
+        $body = ['username' => 'jd-'.uniqid(), 'full_name' => 'Fiche Inconnue', 'password' => 'Test-password-123!', 'role' => 'DIRECTION', 'job_description_id' => 999999];
+        $this->as('DIR')->postJson('/api/v1/users', $body)->assertStatus(400)->assertJsonFragment(['error' => 'Fiche de poste introuvable. Choisissez une fiche de poste existante.']);
+        $this->as('DIR')->putJson('/api/v1/users/'.$this->id('B'), ['full_name' => 'Test B', 'role' => 'COMMERCIAL', 'base_city_id' => $this->geo['city_id'], 'job_description_id' => 999999])->assertStatus(400);
+        $this->as('DIR')->getJson('/api/v1/users/job-descriptions/all')->assertOk()->assertJsonFragment(['title' => DB::table('job_descriptions')->where('id', $this->u['A']['job_description_id'])->value('title')]);
+    }
+
+    public function test_partial_settings_are_completed_with_defaults(): void
+    {
+        DB::table('users')->where('id', $this->id('A'))->update(['settings' => json_encode(['language' => 'en', 'theme' => 'dark'])]);
+        $this->as('A')->getJson('/api/v1/auth/settings')->assertOk()
+            ->assertJsonPath('lang', 'en')->assertJsonPath('theme', 'dark')
+            ->assertJsonPath('notifications.push', false)->assertJsonPath('sync.frequency', 15);
+    }
 }
