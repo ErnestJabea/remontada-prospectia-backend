@@ -129,22 +129,35 @@ class AuthController extends Controller
             return $this->err(400, 'Identifiants invalides.');
         }
         $username = trim($username);
-        $user = Rows::one(DB::selectOne('SELECT u.*, jd.title AS job_title, jd.role_category FROM users u LEFT JOIN job_descriptions jd ON u.job_description_id = jd.id WHERE u.username = ? LIMIT 1', [$username]));
+        $lockoutEnabled = ! config('remontada.login_lockout_disabled');
+        if ($lockoutEnabled) {
+            DB::update('UPDATE users SET failed_login_attempts = 0, blocked_until = NULL WHERE username = ? AND blocked_until IS NOT NULL AND blocked_until <= NOW()', [$username]);
+        }
+        $user = Rows::one(DB::selectOne('SELECT u.*, jd.title AS job_title, jd.role_category, GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), u.blocked_until)) AS retry_after_seconds FROM users u LEFT JOIN job_descriptions jd ON u.job_description_id = jd.id WHERE u.username = ? LIMIT 1', [$username]));
         if (! $user) {
             password_verify($password, Cache::rememberForever('auth:dummy_hash', fn () => password_hash('Invalid-password-timing-padding-9!', PASSWORD_BCRYPT, ['cost' => 12]))); // égalisation du temps de réponse
             $this->logLogin(null, $username, $clientType, 'FAILED', 'Identifiants incorrects');
 
             return $this->err(401, 'Identifiants incorrects.');
         }
-        if ($user['blocked_until'] && strtotime($user['blocked_until']) > time()) {
+        if ($lockoutEnabled && (int) $user['retry_after_seconds'] > 0) {
             $this->logLogin($user['id'], $username, $clientType, 'BLOCKED', 'Compte temporairement bloque');
 
-            return $this->err(403, 'Compte temporairement bloque.');
+            $retryAfter = (int) $user['retry_after_seconds'];
+
+            return response()->json([
+                'error' => 'Trop de tentatives de connexion. Réessayez dans '.(int) ceil($retryAfter / 60).' minute(s).',
+                'code' => 'ACCOUNT_TEMPORARILY_LOCKED',
+                'retryAfterSeconds' => $retryAfter,
+            ], 403)->header('Retry-After', (string) $retryAfter);
         }
         // password_verify accepte les empreintes bcryptjs ($2a$/$2b$).
         if (! password_verify($password, $user['password'])) {
-            $attempts = (int) $user['failed_login_attempts'] + 1;
-            DB::update('UPDATE users SET failed_login_attempts = ?, blocked_until = '.($attempts >= 5 ? 'DATE_ADD(NOW(), INTERVAL 30 MINUTE)' : 'NULL').' WHERE id = ?', [$attempts, $user['id']]);
+            if ($lockoutEnabled) {
+                // MySQL evaluates these assignments from left to right. Increment
+                // atomically, and never extend a lock already set by another request.
+                DB::update('UPDATE users SET failed_login_attempts = failed_login_attempts + 1, blocked_until = IF(failed_login_attempts >= 5, DATE_ADD(NOW(), INTERVAL 30 MINUTE), NULL) WHERE id = ? AND (blocked_until IS NULL OR blocked_until <= NOW())', [$user['id']]);
+            }
             $this->logLogin($user['id'], $username, $clientType, 'FAILED', 'Mot de passe incorrect');
 
             return $this->err(401, 'Identifiants incorrects.');

@@ -184,7 +184,18 @@ if [ "$KIND" = laravel ]; then
   ln -s "$BASE_DIR/shared/storage" "$REL/storage"
   ln -s "$BASE_DIR/shared/.env" "$REL/.env"
   # Valide le .env et la configuration AVANT toute bascule.
-  ( cd "$REL" && "$PHP_BIN" artisan config:cache >/dev/null && "$PHP_BIN" artisan about --only=environment >/dev/null ) \
+  (
+    cd "$REL" || exit 1
+    # Suspension temporaire en recette, y compris avec APP_ENV=production.
+    # Le .env partagé reste intact ; production conserve sa configuration.
+    if [ "$BRANCH" = release/staging ]; then
+      case "${STAGING_LOGIN_LOCKOUT_DISABLED:-true}" in
+        true|false) export LOGIN_LOCKOUT_DISABLED="${STAGING_LOGIN_LOCKOUT_DISABLED:-true}" ;;
+        *) echo "STAGING_LOGIN_LOCKOUT_DISABLED doit valoir true ou false" >&2; exit 1 ;;
+      esac
+    fi
+    "$PHP_BIN" artisan config:cache >/dev/null && "$PHP_BIN" artisan about --only=environment >/dev/null
+  ) \
     || { rm -rf "$REL"; fail "configuration Laravel invalide, version non activée"; }
   # PHP, .env, base (schéma), droits et réponse de l'API : bloquant avant toute bascule.
   local_check "$REL" || { rm -rf "$REL"; fail "php artisan remontada:check a échoué (détail dans $LOG), version non activée"; }
