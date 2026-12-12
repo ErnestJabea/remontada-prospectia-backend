@@ -232,9 +232,10 @@ class RecetteRegressionTest extends TestCase
 
     public function test_manager_sends_a_password_reset_link(): void
     {
-        config(['mail.default' => 'smtp', 'mail.mailers.smtp.host' => '127.0.0.1', 'mail.mailers.smtp.username' => 'test']);
+        config(['mail.default' => 'smtp', 'mail.mailers.smtp.host' => '127.0.0.1', 'mail.mailers.smtp.username' => 'test',
+            'remontada.public_urls.pwa' => 'https://pwa.test', 'remontada.public_urls.backoffice' => 'https://bo.test/']);
         $body = '';
-        Mail::shouldReceive('html')->once()->andReturnUsing(function ($html) use (&$body) {
+        Mail::shouldReceive('html')->twice()->andReturnUsing(function ($html) use (&$body) {
             $body = $html;
         });
         $url = '/api/v1/users/'.$this->id('A').'/password-reset';
@@ -247,11 +248,19 @@ class RecetteRegressionTest extends TestCase
         $this->as('DIR')->postJson($url)->assertStatus(429);
         $this->assertSame($old, DB::table('users')->where('id', $this->id('A'))->value('password'));
 
+        $this->assertStringContainsString('https://pwa.test/?passwordSetupTicket=', $body);
+        $this->assertStringContainsString('Suite à votre demande', $body);
         preg_match('/passwordSetupTicket=([0-9a-f-]+)/', $body, $ticket);
         preg_match('/Code :<\/strong> (\d{6})/', $body, $otp);
         $reset = ['ticket' => $ticket[1], 'otp' => $otp[1], 'newPassword' => 'Nouveau-passe-456!'];
+        // Une erreur de saisie ne doit pas faire expirer le lien.
+        $this->postJson('/api/v1/auth/reset-password', ['otp' => $otp[1] === '000000' ? '111111' : '000000'] + $reset)->assertStatus(400);
+        DB::statement('SET timestamp = UNIX_TIMESTAMP() + 2');
         $this->postJson('/api/v1/auth/reset-password', $reset)->assertOk();
+        DB::statement('SET timestamp = DEFAULT');
         $this->postJson('/api/v1/auth/reset-password', $reset)->assertStatus(400);
+        $this->as('DIR')->postJson('/api/v1/users/'.$this->id('LIM').'/password-reset')->assertOk();
+        $this->assertStringContainsString('https://bo.test/?passwordSetupTicket=', $body);
         $this->assertTrue(password_verify('Nouveau-passe-456!', DB::table('users')->where('id', $this->id('A'))->value('password')));
     }
 

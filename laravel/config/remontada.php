@@ -67,6 +67,8 @@ return [
     'public_urls' => [
         'mission_verification' => env('MISSION_VERIFICATION_PUBLIC_URL', env('API_PUBLIC_URL')),
         'backoffice' => env('BACKOFFICE_PUBLIC_URL', env('FRONTEND_PUBLIC_URL', env('FRONTEND_URL'))),
+        // Application des commerciaux terrain ; à défaut, les liens pointent vers le backoffice.
+        'pwa' => env('PWA_PUBLIC_URL') ?: env('BACKOFFICE_PUBLIC_URL', env('FRONTEND_PUBLIC_URL', env('FRONTEND_URL'))),
     ],
 
     // Racine des pièces jointes. Pour une migration douce, pointer vers le

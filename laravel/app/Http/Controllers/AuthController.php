@@ -324,7 +324,9 @@ class AuthController extends Controller
                 return 'invalid';
             }
             if (! password_verify(trim($otp), $token->otp_hash)) {
-                DB::update('UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = ?', [$token->id]);
+                // expires_at est « ON UPDATE CURRENT_TIMESTAMP » dans le schéma : sans cette réaffectation,
+                // une seule erreur de saisie faisait expirer le code immédiatement.
+                DB::update('UPDATE password_reset_tokens SET attempts = attempts + 1, expires_at = expires_at WHERE id = ?', [$token->id]);
 
                 return 'invalid';
             }

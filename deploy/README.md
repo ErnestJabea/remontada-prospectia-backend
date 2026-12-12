@@ -209,6 +209,7 @@ API_RATE_LIMIT_DISABLED=false
 
 MISSION_VERIFICATION_PUBLIC_URL=https://remontada-api-test.ippc-cm.com
 BACKOFFICE_PUBLIC_URL=https://remontada-prospectia-backoffice.ippc-cm.com
+PWA_PUBLIC_URL=https://remontada-prospectia.ippc-cm.com
 NODE_TZ_LABEL="West Africa Standard Time"
 UPLOAD_ROOT=$HOME/remontada/data/uploads
 

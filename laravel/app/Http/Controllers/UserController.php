@@ -131,7 +131,7 @@ class UserController extends Controller
                 $id = (int) DB::getPdo()->lastInsertId();
 
                 if ($sendSetup) {
-                    $sent = Mailer::sendInitialPasswordSetup($email, ['username' => trim($b['username']), 'fullName' => trim($b['full_name'])] + $this->issuePasswordLink($id));
+                    $sent = Mailer::sendInitialPasswordSetup($email, ['username' => trim($b['username']), 'fullName' => trim($b['full_name'])] + $this->issuePasswordLink($id, $role));
                     if (! $sent) {
                         throw ApiException::make(503, "Utilisateur non cree : impossible d'envoyer l'invitation de creation du mot de passe. Verifiez la configuration SMTP.");
                     }
@@ -174,14 +174,14 @@ class UserController extends Controller
         return $this->ok(['message' => 'Utilisateur mis a jour.']);
     }
 
-    /** Remplace les liens précédents par un nouveau lien à usage unique, valable 24 h. */
-    private function issuePasswordLink(int $userId): array
+    /** Remplace les liens précédents par un nouveau lien à usage unique, valable 24 h (PWA pour un commercial, backoffice sinon). */
+    private function issuePasswordLink(int $userId, string $role): array
     {
         $ticket = Input::uuid();
         $otp = Input::otp();
         DB::update('UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL', [$userId]);
         DB::insert('INSERT INTO password_reset_tokens (user_id, ticket_hash, otp_hash, expires_at) VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR))', [$userId, JwtService::hash($ticket), password_hash($otp, PASSWORD_BCRYPT, ['cost' => 12])]);
-        $base = rtrim((string) config('remontada.public_urls.backoffice', ''), '/');
+        $base = rtrim((string) config('remontada.public_urls.'.($role === 'COMMERCIAL' ? 'pwa' : 'backoffice'), ''), '/');
 
         return ['otp' => $otp, 'setupUrl' => $base.'/?passwordSetupTicket='.rawurlencode($ticket)];
     }
@@ -195,7 +195,7 @@ class UserController extends Controller
         if ($r = $this->requireGlobalView()) {
             return $r;
         }
-        $user = DB::selectOne("SELECT id, username, full_name, email, is_active FROM users WHERE id = ? AND role NOT IN ('SYSTEM', 'ADMIN')", [$id]);
+        $user = DB::selectOne("SELECT id, username, full_name, email, role, is_active FROM users WHERE id = ? AND role NOT IN ('SYSTEM', 'ADMIN')", [$id]);
         if (! $user) {
             return $this->err(404, 'Utilisateur introuvable.');
         }
@@ -211,7 +211,7 @@ class UserController extends Controller
         }
         try {
             DB::transaction(function () use ($user) {
-                $link = $this->issuePasswordLink((int) $user->id);
+                $link = $this->issuePasswordLink((int) $user->id, $user->role);
                 if (! Mailer::sendPasswordResetLink($user->email, ['username' => $user->username, 'fullName' => $user->full_name] + $link)) {
                     throw ApiException::make(503, "L'email n'a pas pu être envoyé. Le mot de passe n'a pas changé. Vérifiez la configuration SMTP.");
                 }
