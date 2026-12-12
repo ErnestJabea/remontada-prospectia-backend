@@ -10,6 +10,7 @@ use App\Support\Input;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /** Reprise de routes/users.js (les requêtes « fallback » sans base_city_id deviennent inutiles : le schéma est désormais figé). */
@@ -130,15 +131,7 @@ class UserController extends Controller
                 $id = (int) DB::getPdo()->lastInsertId();
 
                 if ($sendSetup) {
-                    $ticket = Input::uuid();
-                    $otp = Input::otp();
-                    DB::update('UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL', [$id]);
-                    DB::insert('INSERT INTO password_reset_tokens (user_id, ticket_hash, otp_hash, expires_at) VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR))', [$id, JwtService::hash($ticket), password_hash($otp, PASSWORD_BCRYPT, ['cost' => 12])]);
-                    $base = rtrim((string) config('remontada.public_urls.backoffice', ''), '/');
-                    $sent = Mailer::sendInitialPasswordSetup($email, [
-                        'username' => trim($b['username']), 'fullName' => trim($b['full_name']), 'otp' => $otp,
-                        'setupUrl' => ($base ?: '').'/?passwordSetupTicket='.rawurlencode($ticket),
-                    ]);
+                    $sent = Mailer::sendInitialPasswordSetup($email, ['username' => trim($b['username']), 'fullName' => trim($b['full_name'])] + $this->issuePasswordLink($id));
                     if (! $sent) {
                         throw ApiException::make(503, "Utilisateur non cree : impossible d'envoyer l'invitation de creation du mot de passe. Verifiez la configuration SMTP.");
                     }
@@ -179,6 +172,56 @@ class UserController extends Controller
         }
 
         return $this->ok(['message' => 'Utilisateur mis a jour.']);
+    }
+
+    /** Remplace les liens précédents par un nouveau lien à usage unique, valable 24 h. */
+    private function issuePasswordLink(int $userId): array
+    {
+        $ticket = Input::uuid();
+        $otp = Input::otp();
+        DB::update('UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL', [$userId]);
+        DB::insert('INSERT INTO password_reset_tokens (user_id, ticket_hash, otp_hash, expires_at) VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR))', [$userId, JwtService::hash($ticket), password_hash($otp, PASSWORD_BCRYPT, ['cost' => 12])]);
+        $base = rtrim((string) config('remontada.public_urls.backoffice', ''), '/');
+
+        return ['otp' => $otp, 'setupUrl' => $base.'/?passwordSetupTicket='.rawurlencode($ticket)];
+    }
+
+    /**
+     * Envoie à l'utilisateur un lien et un code pour choisir lui-même un nouveau mot de passe.
+     * Le responsable ne voit jamais le mot de passe ; l'ancien reste valable tant que le lien n'est pas utilisé.
+     */
+    public function sendPasswordReset(int $id): JsonResponse
+    {
+        if ($r = $this->requireGlobalView()) {
+            return $r;
+        }
+        $user = DB::selectOne("SELECT id, username, full_name, email, is_active FROM users WHERE id = ? AND role NOT IN ('SYSTEM', 'ADMIN')", [$id]);
+        if (! $user) {
+            return $this->err(404, 'Utilisateur introuvable.');
+        }
+        if (! $user->is_active) {
+            return $this->err(400, 'Ce compte est désactivé. Réactivez-le avant de réinitialiser son mot de passe.');
+        }
+        if (! $user->email) {
+            return $this->err(400, "Ce compte n'a pas d'adresse email. Ajoutez-en une avant de réinitialiser son mot de passe.");
+        }
+        $lock = "password-reset-link:{$id}";
+        if (! Cache::add($lock, true, 60)) {
+            return $this->err(429, 'Un lien vient déjà d\'être envoyé. Patientez une minute avant de recommencer.');
+        }
+        try {
+            DB::transaction(function () use ($user) {
+                $link = $this->issuePasswordLink((int) $user->id);
+                if (! Mailer::sendPasswordResetLink($user->email, ['username' => $user->username, 'fullName' => $user->full_name] + $link)) {
+                    throw ApiException::make(503, "L'email n'a pas pu être envoyé. Le mot de passe n'a pas changé. Vérifiez la configuration SMTP.");
+                }
+            });
+        } catch (\Throwable $e) {
+            Cache::forget($lock);
+            throw $e;
+        }
+
+        return $this->ok(['message' => 'Lien de réinitialisation envoyé.', 'email' => $user->email]);
     }
 
     public function password(Request $request, int $id): JsonResponse

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Services\JwtService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -227,5 +228,43 @@ class RecetteRegressionTest extends TestCase
         $this->as('A')->getJson('/api/v1/auth/settings')->assertOk()
             ->assertJsonPath('lang', 'en')->assertJsonPath('theme', 'dark')
             ->assertJsonPath('notifications.push', false)->assertJsonPath('sync.frequency', 15);
+    }
+
+    public function test_manager_sends_a_password_reset_link(): void
+    {
+        config(['mail.default' => 'smtp', 'mail.mailers.smtp.host' => '127.0.0.1', 'mail.mailers.smtp.username' => 'test']);
+        $body = '';
+        Mail::shouldReceive('html')->once()->andReturnUsing(function ($html) use (&$body) {
+            $body = $html;
+        });
+        $url = '/api/v1/users/'.$this->id('A').'/password-reset';
+        $old = DB::table('users')->where('id', $this->id('A'))->value('password');
+
+        $this->as('B')->postJson($url)->assertStatus(403);
+        DB::table('job_feature_permissions')->insert(['job_description_id' => $this->u['LIM']['job_description_id'], 'module_id' => 'admin', 'feature_id' => 'users', 'can_view' => 1, 'can_view_all' => 1, 'can_update' => 0]);
+        $this->as('LIM')->postJson($url)->assertStatus(403);
+        $this->as('DIR')->postJson($url)->assertOk()->assertJsonPath('email', $this->u['A']['email']);
+        $this->as('DIR')->postJson($url)->assertStatus(429);
+        $this->assertSame($old, DB::table('users')->where('id', $this->id('A'))->value('password'));
+
+        preg_match('/passwordSetupTicket=([0-9a-f-]+)/', $body, $ticket);
+        preg_match('/Code :<\/strong> (\d{6})/', $body, $otp);
+        $reset = ['ticket' => $ticket[1], 'otp' => $otp[1], 'newPassword' => 'Nouveau-passe-456!'];
+        $this->postJson('/api/v1/auth/reset-password', $reset)->assertOk();
+        $this->postJson('/api/v1/auth/reset-password', $reset)->assertStatus(400);
+        $this->assertTrue(password_verify('Nouveau-passe-456!', DB::table('users')->where('id', $this->id('A'))->value('password')));
+    }
+
+    public function test_password_reset_link_refusals(): void
+    {
+        config(['mail.default' => 'array']);
+        $this->as('DIR')->postJson('/api/v1/users/'.$this->id('A').'/password-reset')->assertStatus(503);
+        $this->assertSame(0, DB::table('password_reset_tokens')->where('user_id', $this->id('A'))->count());
+        DB::table('users')->where('id', $this->id('A'))->update(['email' => null]);
+        $this->as('DIR')->postJson('/api/v1/users/'.$this->id('A').'/password-reset')->assertStatus(400);
+        DB::table('users')->where('id', $this->id('B'))->update(['is_active' => 0]);
+        $this->as('DIR')->postJson('/api/v1/users/'.$this->id('B').'/password-reset')->assertStatus(400);
+        $admin = DB::table('users')->insertGetId(['username' => 'adm-'.uniqid(), 'password' => 'x', 'full_name' => 'Admin', 'email' => uniqid().'@example.test', 'role' => 'ADMIN']);
+        $this->as('DIR')->postJson("/api/v1/users/{$admin}/password-reset")->assertStatus(404);
     }
 }
