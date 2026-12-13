@@ -267,6 +267,8 @@ bash ~/remontada/src/api/deploy/pull-deploy.sh ~/remontada/conf/api.conf --force
 
 (Le mot de passe MySQL est demandé à chaque commande. Sans SSH : phpMyAdmin → la base → *Exporter*, puis *Importer* chaque fichier de `upgrades/`.)
 
+**Villes du Cameroun** : `upgrades/2026-12-villes-du-cameroun.sql` ajoute ce qui manque parmi les 10 régions, 58 départements et 376 villes (les 361 communes et les grandes villes). À appliquer une fois, même si `remontada:check` ne signale rien : sans ces villes, les commerciaux ne peuvent choisir que les quelques villes déjà en base pour déclarer un prospect.
+
 **Tester l'API comme un utilisateur, avant tout le monde** (si l'enregistrement DNS de `remontada-api-test` pointe encore vers l'ancien VPS) : sur ton PC, ajouter au fichier `C:\Windows\System32\drivers\etc\hosts` (Bloc-notes lancé en administrateur) la ligne `<IP du serveur cPanel> remontada-api-test.ippc-cm.com`. Ton navigateur seul utilise alors la nouvelle API ; les sites actuels du backoffice et de la PWA l'appellent déjà. Ouvrir `https://remontada-api-test.ippc-cm.com/api/v1/health` (accepter l'avertissement de certificat tant qu'AutoSSL n'a pas tourné), puis se connecter au backoffice et à la PWA et parcourir les écrans. Retirer la ligne après le test.
 
 ## 4. Bascule, application par application
