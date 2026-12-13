@@ -96,6 +96,27 @@ class Mailer
         }
     }
 
+    public static function sendPasswordResetLink(string $to, array $user): bool
+    {
+        if (! self::configured()) {
+            Log::error('[MAIL] SMTP non configure. Lien de reinitialisation non envoye.');
+
+            return false;
+        }
+        $name = e($user['fullName'] ?: $user['username']);
+        $login = e($user['username']);
+        $url = e($user['setupUrl']);
+        try {
+            return self::send($to, 'Reinitialisation de votre mot de passe Remontada Prospectia',
+                "<div style=\"font-family: Arial, sans-serif; max-width: 560px; margin: auto; padding: 28px;\"><h2 style=\"color: #17324d;\">Réinitialisation du mot de passe</h2><p>Bonjour <strong>{$name}</strong>,</p><p>Suite à votre demande de réinitialisation du mot de passe, voici le lien de réinitialisation.</p><div style=\"background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin: 18px 0;\"><p style=\"margin: 0 0 8px;\"><strong>Identifiant :</strong> {$login}</p><p style=\"margin: 0 0 8px;\"><strong>Code :</strong> {$user['otp']}</p><p style=\"margin: 0;\"><a href=\"{$url}\" style=\"color: #b71c2c; font-weight: bold;\">Réinitialiser mon mot de passe</a></p></div><p>Ce lien et ce code sont valables 24 heures et ne servent qu'une fois. D'ici là, votre mot de passe actuel reste valable.</p><p>Si vous n'avez pas fait cette demande, ignorez cet email. Ne le transférez pas et ne communiquez jamais ce code.</p></div>",
+                "Bonjour {$user['fullName']},\n\nSuite à votre demande de réinitialisation du mot de passe, voici le lien de réinitialisation :\n{$user['setupUrl']}\n\nCode : {$user['otp']}\nIdentifiant : {$user['username']}\n\nCe lien et ce code sont valables 24 heures et ne servent qu'une fois.\nSi vous n'avez pas fait cette demande, ignorez cet email.");
+        } catch (\Throwable $e) {
+            Log::error('[MAIL] Echec envoi lien de reinitialisation: '.$e->getMessage());
+
+            return false;
+        }
+    }
+
     /** Utilisé par le worker de livraison : lève une exception en cas d'échec pour le retry. */
     public static function sendNotification(string $to, string $title, string $message, int $notificationId): void
     {

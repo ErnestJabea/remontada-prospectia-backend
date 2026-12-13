@@ -58,6 +58,7 @@ $api = function (string $as) {
             Route::get('{id}/devices', [UserController::class, 'devices'])->whereNumber('id')->middleware($managers);
             Route::post('/', [UserController::class, 'store'])->middleware($managers);
             Route::put('{id}', [UserController::class, 'update'])->whereNumber('id')->middleware($managers);
+            Route::post('{id}/password-reset', [UserController::class, 'sendPasswordReset'])->whereNumber('id')->middleware($managers);
             Route::put('{id}/password', [UserController::class, 'password'])->whereNumber('id')->middleware($admins);
             Route::delete('{id}', [UserController::class, 'destroy'])->whereNumber('id')->middleware($admins);
         });

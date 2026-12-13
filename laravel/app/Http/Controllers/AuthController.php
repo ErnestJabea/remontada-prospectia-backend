@@ -324,7 +324,9 @@ class AuthController extends Controller
                 return 'invalid';
             }
             if (! password_verify(trim($otp), $token->otp_hash)) {
-                DB::update('UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = ?', [$token->id]);
+                // expires_at est « ON UPDATE CURRENT_TIMESTAMP » dans le schéma : sans cette réaffectation,
+                // une seule erreur de saisie faisait expirer le code immédiatement.
+                DB::update('UPDATE password_reset_tokens SET attempts = attempts + 1, expires_at = expires_at WHERE id = ?', [$token->id]);
 
                 return 'invalid';
             }
@@ -356,7 +358,14 @@ class AuthController extends Controller
         }
         $default = ['lang' => 'fr', 'theme' => 'light', 'notifications' => ['email' => true, 'push' => false], 'alerts' => ['lateRelance' => true, 'syncConflict' => true], 'sync' => ['auto' => true, 'frequency' => 15]];
 
-        return $this->ok(Rows::decode($row->settings, $default) ?? $default);
+        $stored = Rows::decode($row->settings, $default);
+
+        // Des paramètres enregistrés partiellement sont complétés avec les valeurs par défaut.
+        if (is_array($stored) && ! isset($stored['lang']) && in_array($stored['language'] ?? null, ['fr', 'en'], true)) {
+            $stored['lang'] = $stored['language'];
+        }
+
+        return $this->ok(is_array($stored) ? array_replace_recursive($default, $stored) : $default);
     }
 
     public function putSettings(Request $request): JsonResponse
