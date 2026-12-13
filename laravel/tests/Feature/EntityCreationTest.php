@@ -126,6 +126,31 @@ class EntityCreationTest extends TestCase
         $this->as('DIR')->postJson('/api/v1/objectives/kpis', ['code' => "S{$t}", 'calculation_rule' => '{oops'] + $kpi)->assertStatus(400);
     }
 
+    public function test_a_commercial_adds_the_missing_domain_and_kpi_while_importing_his_sheet(): void
+    {
+        $t = $this->t;
+        $domain = $this->as('A')->postJson('/api/v1/objectives/domains', ['code' => "imp{$t}", 'name' => "Coordination {$t}"])
+            ->assertCreated()->assertJsonPath('domain.code', "IMP{$t}")->json('id');
+        $kpi = $this->as('A')->postJson('/api/v1/objectives/kpis', ['code' => "ik{$t}", 'name' => "Réunions {$t}", 'domain_id' => $domain, 'type' => 'QUALITATIVE', 'unit' => 'appréciation', 'calculation_source' => 'MANUAL'])
+            ->assertCreated()->assertJsonPath('kpi.domain_name', "Coordination {$t}")->json('id');
+        $this->assertSame(2, DB::table('crm_notifications')->where('user_id', $this->u['DIR']['id'])->where('type', 'OBJECTIVE_CATALOG_ADDED')->count(), 'La Direction est prévenue de chaque ajout.');
+
+        // Il ajoute, il n'administre pas : ni modification ni suppression.
+        $this->as('A')->putJson("/api/v1/objectives/domains/{$domain}", ['code' => "IMP{$t}", 'name' => 'Renommé'])->assertForbidden();
+        $this->as('A')->deleteJson("/api/v1/objectives/kpis/{$kpi}")->assertForbidden();
+        $this->as('A')->postJson('/api/v1/objectives/domains', ['code' => "IMP{$t}", 'name' => 'Doublon'])->assertStatus(409);
+
+        $request = '1a2b3c4d-5e6f-4a1b-8c2d-'.strtolower(str_pad($t, 12, '0'));
+        $this->as('A')->postJson('/api/v1/objectives/proposals', ['title' => 'Coordonner', 'description' => 'Niveau : régulier', 'period_type' => 'SEMESTER',
+            'start_date' => '2026-07-01', 'end_date' => '2026-12-31', 'domain_id' => $domain, 'kpi_id' => $kpi, 'target_qlty' => 'Régulier', 'qualitative_criteria' => ['Régulier'], 'client_request_id' => $request])->assertCreated();
+
+        // Sans le droit « Objectifs : créer » sur sa fiche de poste, rien n'est ajouté.
+        DB::table('job_feature_permissions')->where('job_description_id', $this->job)->where('feature_id', 'objectives')->update(['can_create' => 0]);
+        $this->as('B')->postJson('/api/v1/objectives/domains', ['code' => "NO{$t}", 'name' => 'Refusé'])
+            ->assertForbidden()->assertJsonPath('error', 'Cette action n’est pas autorisée par votre fiche de poste.');
+        $this->assertFalse(DB::table('objectif_domaines')->where('code', "NO{$t}")->exists());
+    }
+
     public function test_objectives_are_created_by_the_direction_and_proposed_from_the_field(): void
     {
         $domain = DB::table('objectif_domaines')->insertGetId(['code' => "OD{$this->t}", 'name' => "Domaine {$this->t}"]);

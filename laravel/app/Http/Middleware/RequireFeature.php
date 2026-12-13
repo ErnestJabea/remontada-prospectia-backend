@@ -24,6 +24,11 @@ class RequireFeature
 
         $isDomainOrKpi = $defaultFeature === 'objectives' && preg_match('#^/(domains|kpis)(/|$)#', $relative);
         $feature = $isDomainOrKpi ? 'kpis' : $defaultFeature;
+        // Un commercial n'administre pas le catalogue : il ajoute le domaine ou le KPI dont sa proposition a besoin.
+        // Le droit exigé est donc celui de proposer un objectif (Objectifs : créer) sur sa fiche de poste.
+        if ($isDomainOrKpi && $method === 'POST' && $user['role'] === 'COMMERCIAL') {
+            $feature = 'objectives';
+        }
         $isCreate = $method === 'POST' && ($relative === '/' || $relative === '/proposals' || str_starts_with($relative, '/generate') || preg_match('#^/(domains|kpis)/?$#', $relative));
         $operation = in_array($method, ['GET', 'HEAD'], true) ? 'can_view' : ($method === 'DELETE' ? 'can_delete' : ($isCreate ? 'can_create' : 'can_update'));
 
