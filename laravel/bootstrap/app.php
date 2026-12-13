@@ -9,6 +9,7 @@ use App\Http\Middleware\RequireFeature;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\ValidateApiRequest;
 use App\Support\ApiResponse;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -70,6 +71,12 @@ return Application::configure(basePath: dirname(__DIR__))
             }
             if ($e instanceof ThrottleRequestsException) {
                 return ApiResponse::error(429, 'RATE_LIMITED', $e->getMessage() ?: 'Trop de requetes. Reessayez dans 15 minutes.', $e->getHeaders());
+            }
+            // Filet de sécurité : un doublon ou une référence inexistante est une erreur de saisie, pas une panne.
+            if ($e instanceof QueryException && in_array($e->errorInfo[1] ?? null, [1062, 1452], true)) {
+                return $e->errorInfo[1] === 1062
+                    ? ApiResponse::error(409, 'DUPLICATE', 'Un élément avec ce code ou cette valeur existe déjà.')
+                    : ApiResponse::error(400, 'UNKNOWN_REFERENCE', 'Un élément lié (région, département, domaine…) est introuvable.');
             }
             if ($e instanceof NotFoundHttpException) {
                 return ApiResponse::error(404, 'ROUTE_NOT_FOUND', "Route non trouvee : {$request->method()} /{$request->path()}");
