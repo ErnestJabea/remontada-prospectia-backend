@@ -73,12 +73,14 @@ $api = function (string $as) {
 
         Route::prefix('objectives')->middleware('feature:objectives')->group(function () {
             $catalog = 'role:DIRECTION,ADMIN';
+            // Le commercial qui importe sa fiche peut ajouter le domaine ou le KPI qui manque (jamais modifier ni supprimer).
+            $catalogCreate = 'role:DIRECTION,ADMIN,COMMERCIAL';
             Route::get('domains', [ObjectiveController::class, 'domains']);
-            Route::post('domains', [ObjectiveController::class, 'storeDomain'])->middleware($catalog);
+            Route::post('domains', [ObjectiveController::class, 'storeDomain'])->middleware($catalogCreate);
             Route::put('domains/{id}', [ObjectiveController::class, 'updateDomain'])->whereNumber('id')->middleware($catalog);
             Route::delete('domains/{id}', [ObjectiveController::class, 'destroyDomain'])->whereNumber('id')->middleware($catalog);
             Route::get('kpis', [ObjectiveController::class, 'kpis']);
-            Route::post('kpis', [ObjectiveController::class, 'storeKpi'])->middleware($catalog);
+            Route::post('kpis', [ObjectiveController::class, 'storeKpi'])->middleware($catalogCreate);
             Route::put('kpis/{id}', [ObjectiveController::class, 'updateKpi'])->whereNumber('id')->middleware($catalog);
             Route::delete('kpis/{id}', [ObjectiveController::class, 'destroyKpi'])->whereNumber('id')->middleware($catalog);
             Route::get('/', [ObjectiveController::class, 'index']);

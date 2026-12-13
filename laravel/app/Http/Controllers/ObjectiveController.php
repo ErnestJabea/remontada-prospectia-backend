@@ -41,9 +41,11 @@ class ObjectiveController extends Controller
         if (empty($b['code']) || empty($b['name'])) {
             return $this->err(400, 'Code et libellé requis.');
         }
-        DB::insert('INSERT INTO objectif_domaines (code, name, description) VALUES (?, ?, ?)', [strtoupper((string) $b['code']), $b['name'], ($b['description'] ?? null) ?: null]);
+        DB::insert('INSERT INTO objectif_domaines (code, name, description) VALUES (?, ?, ?)', [strtoupper(trim((string) $b['code'])), trim((string) $b['name']), ($b['description'] ?? null) ?: null]);
+        $id = (int) DB::getPdo()->lastInsertId();
+        $this->notifyCatalogAddition('Nouveau domaine de résultat', "le domaine « {$b['name']} »");
 
-        return $this->ok(['id' => (int) DB::getPdo()->lastInsertId(), 'message' => 'Domaine de résultat créé.'], 201);
+        return $this->ok(['id' => $id, 'domain' => $this->rows(DB::select('SELECT * FROM objectif_domaines WHERE id = ?', [$id]))[0], 'message' => 'Domaine de résultat créé.'], 201);
     }
 
     public function updateDomain(Request $request, int $id): JsonResponse
@@ -110,10 +112,21 @@ class ObjectiveController extends Controller
             return $r;
         }
         DB::insert('INSERT INTO kpis (code, name, description, domain_id, type, unit, calculation_source, calculation_rule) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
-            strtoupper((string) $b['code']), $b['name'], ($b['description'] ?? null) ?: null, $b['domain_id'], strtoupper($b['type']), $b['unit'], $b['calculation_source'], ($b['calculation_rule'] ?? null) ?: null,
+            strtoupper(trim((string) $b['code'])), trim((string) $b['name']), ($b['description'] ?? null) ?: null, $b['domain_id'], strtoupper($b['type']), $b['unit'], $b['calculation_source'], ($b['calculation_rule'] ?? null) ?: null,
         ]);
+        $id = (int) DB::getPdo()->lastInsertId();
+        $this->notifyCatalogAddition('Nouveau KPI', "le KPI « {$b['name']} »");
 
-        return $this->ok(['id' => (int) DB::getPdo()->lastInsertId(), 'message' => 'KPI créé.'], 201);
+        return $this->ok(['id' => $id, 'kpi' => $this->rows(DB::select('SELECT k.*, d.name as domain_name FROM kpis k JOIN objectif_domaines d ON k.domain_id = d.id WHERE k.id = ?', [$id]))[0], 'message' => 'KPI créé.'], 201);
+    }
+
+    /** La Direction garde la main sur le catalogue : elle est prévenue de tout ajout fait depuis le terrain. */
+    private function notifyCatalogAddition(string $title, string $what): void
+    {
+        $user = $this->user();
+        if ($user['role'] === 'COMMERCIAL') {
+            Notifier::notifyDirection($title, "{$user['full_name']} a ajouté {$what} en important sa fiche d'objectifs. Vous pouvez le modifier ou le désactiver dans le module Objectifs.", 'OBJECTIVE_CATALOG_ADDED');
+        }
     }
 
     public function updateKpi(Request $request, int $id): JsonResponse
